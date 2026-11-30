@@ -1,0 +1,40 @@
+name: Ubuntu
+on: [pull_request]
+jobs:
+  spelling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: American English
+        run: bash zscripts/check-american-english.bash .
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Coverage
+        uses: cpmech/rust-cov@v1
+        with:
+          args: --workspace
+          ignore-filename-regex: 'examples/'
+          # Measured all-tests line coverage is 98.97%; floor 98.
+          min-lines: 98
+          upload: true
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Check wasm32
+        run: cargo check --target wasm32-unknown-unknown

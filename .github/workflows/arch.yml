@@ -1,0 +1,9 @@
+name: Arch
+on: [pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the Arch image and run every gate
+        run: bash zscripts/docker-build-arch.bash

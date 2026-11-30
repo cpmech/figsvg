@@ -1,0 +1,92 @@
+# figsvg
+
+Pure-Rust SVG canvas for technical diagrams, used with `russell`, `gemlab` and `pmsim`.
+
+The crate has no dependencies and uses only the standard library. Output is deterministic: the same
+program writes the same bytes.
+
+## Quick start
+
+```rust
+use figsvg::{Anchor, Canvas, Color, Stroke};
+
+let mut canvas = Canvas::new(120.0, 80.0);
+canvas.line([10.0, 10.0], [110.0, 70.0], &Stroke::medium());
+canvas.text("figsvg", [10.0, 30.0], 10.7, Anchor::StartBaseline, Color::BLACK);
+assert!(canvas.finish().ends_with("</svg>\n"));
+```
+
+## Groups and clipping
+
+`Canvas::group` wraps a drawing callback in a `<g>` pair. Both the transform and the clip are
+optional:
+
+```rust
+use figsvg::{Canvas, Stroke, Transform};
+
+let mut canvas = Canvas::new(400.0, 200.0);
+let window = canvas.clip_circle([220.0, 90.0], 34.0);
+canvas.group(
+    Some(Transform::translate_scale(220.0, 90.0, 3.0)),
+    Some(window),
+    |canvas| {
+        // Drawn around the origin, then magnified and placed inside the window.
+        canvas.circle([0.0, 0.0], 6.0, &Stroke::hairline(), None);
+    },
+);
+```
+
+`clip_circle` and `clip_rect` append a clip path in canvas coordinates and return a `ClipId` that
+belongs to that canvas only. The clip is the outer group and the transform is the inner group, so
+the clip window stays fixed in canvas coordinates while the transform magnifies only the content: a
+zoom inset is a fixed circular window with magnified content inside it. Strokes inside a transformed
+group scale with it, as in SVG. `Transform` offers a translation, a rotation, and a uniform scale
+only; there is no skew and no non-uniform scale.
+
+## Text and labels
+
+`Canvas::text` writes plain text in Libertinus Serif. Write Unicode symbols directly, such as `β`,
+`λ`, `σ` and `ε`; no TeX tool is involved. `Canvas::label` places an SVG fragment with the advance
+width, height above the baseline, and depth below it carried by a `Label`.
+
+## Style sheet
+
+[The style sheet](https://raw.githubusercontent.com/cpmech/figsvg/master/assets/style-sheet.svg) is
+the visual reference for the frozen style: line weights, palette, supports, dimensions, and the
+annotation symbols. `cargo run --example style_sheet` regenerates it.
+
+The style-sheet assets stay out of the published package: they are development references, and
+crates.io resolves a relative README link against crates.io rather than against files in the crate.
+The absolute repository URL works on every surface.
+
+## Gates
+
+Run `bash zscripts/all.bash` before every commit. It stops at the first failure and runs:
+
+```console
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo doc --no-deps
+cargo check --target wasm32-unknown-unknown
+zscripts/check-american-english.bash .
+```
+
+It also regenerates the style sheet and checks its md5 against the value recorded in `AGENTS.md`.
+
+## Layout
+
+```text
+src/lib.rs        module wiring and re-exports; crate documentation
+src/canvas.rs     page, groups, primitives, text, labels, finish, save
+src/style.rs      the frozen style table (weights, label sizes, arrowhead, hatch) and palette
+src/annotate.rs   dimensions, leaders, supports, load arrows, symmetry lines
+src/geom.rs       small geometry helpers (Pt, distance, interpolation, normalization)
+examples/         the style-sheet program
+assets/           generated SVG/PNG of the style sheet
+```
+
+## Provenance
+
+The 2D layout, bounds and boundary-segment ideas are adapted from `pedroso_mesher`'s MIT-licensed
+`src/core/io/svg.rs`.

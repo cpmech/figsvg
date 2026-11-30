@@ -1,0 +1,20 @@
+FROM archlinux:base-devel
+
+# Update the keyring first to avoid GPG errors on a fresh Arch image, then upgrade
+# the system and install Rust. The crate is dependency-free and needs no native
+# library, so no other package is required.
+RUN pacman -Sy --noconfirm archlinux-keyring && \
+    pacman -Syu --noconfirm rust
+
+# Create a non-root user for building and testing.
+RUN useradd -m user
+
+# Copy the project; --chown lets cargo write target/ during the build.
+COPY --chown=user:user . /usr/local/src/figsvg/
+WORKDIR /usr/local/src/figsvg
+
+USER user
+
+# Run every gate, including the spelling and style-sheet checks.
+ENV RUST_BACKTRACE=1
+RUN bash zscripts/all.bash
