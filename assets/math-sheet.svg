@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 540" width="620" height="540">
+<text x="28" y="34" font-family="Libertinus Serif" font-size="15" fill="#000000" text-anchor="start" dominant-baseline="auto">Math labels</text>
+<text x="28" y="54" font-family="Libertinus Serif" font-size="9" fill="#000000" text-anchor="start" dominant-baseline="auto">The figsvg::math subset, one row per construct</text>
+<text x="28" y="80" font-family="Libertinus Serif" font-size="8" fill="#000000" text-anchor="start" dominant-baseline="auto">source</text>
+<text x="310" y="80" font-family="Libertinus Serif" font-size="8" fill="#000000" text-anchor="start" dominant-baseline="auto">typeset</text>
+<text x="505" y="80" font-family="Libertinus Serif" font-size="8" fill="#000000" text-anchor="start" dominant-baseline="auto">construct</text>
+<line x1="28" y1="88" x2="592" y2="88" stroke="#b5b5b5" stroke-width="0.53" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<text x="28" y="112" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\alpha \beta \gamma</text>
+<g transform="translate(310 112)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">α</tspan> <tspan font-style="italic">β</tspan> <tspan font-style="italic">γ</tspan></text>
+</g>
+<text x="505" y="112" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">Greek letters</text>
+<text x="28" y="150" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\pm \le \to \infty</text>
+<g transform="translate(310 150)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto">± ≤ → ∞</text>
+</g>
+<text x="505" y="150" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">symbols</text>
+<text x="28" y="188" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">x</text>
+<g transform="translate(310 188)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">x</tspan></text>
+</g>
+<text x="505" y="188" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">variable, italic</text>
+<text x="28" y="226" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\mathrm{max}</text>
+<g transform="translate(310 226)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto">max</text>
+</g>
+<text x="505" y="226" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">upright run</text>
+<text x="28" y="264" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">x_1</text>
+<g transform="translate(310 264)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">x</tspan><tspan dy="0.22em" font-size="0.72em">1</tspan></text>
+</g>
+<text x="505" y="264" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">subscript</text>
+<text x="28" y="302" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">x^2</text>
+<g transform="translate(310 302)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">x</tspan><tspan dy="-0.38em" font-size="0.72em">2</tspan></text>
+</g>
+<text x="505" y="302" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">superscript</text>
+<text x="28" y="340" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">x^{a_b}</text>
+<g transform="translate(310 340)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">x</tspan><tspan dy="-0.38em" font-size="0.72em"><tspan font-style="italic">a</tspan><tspan dy="0.22em" font-size="0.72em"><tspan font-style="italic">b</tspan></tspan></tspan></text>
+</g>
+<text x="505" y="340" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">nested script</text>
+<text x="28" y="378" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\frac{a}{b}</text>
+<g transform="translate(310 378)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">a</tspan>/<tspan font-style="italic">b</tspan></text>
+</g>
+<text x="505" y="378" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">inline fraction</text>
+<text x="28" y="416" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\dfrac{a}{b}</text>
+<g transform="translate(310 416)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan x="0" y="-17" text-anchor="middle"><tspan font-style="italic">a</tspan></tspan><tspan x="0" y="5.95" text-anchor="middle"><tspan font-style="italic" text-decoration="overline">b</tspan></tspan></text>
+</g>
+<text x="505" y="416" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">stacked fraction</text>
+<text x="28" y="454" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\sqrt{x_1}</text>
+<g transform="translate(310 454)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto">√<tspan font-style="italic" text-decoration="overline">x</tspan><tspan text-decoration="overline">₁</tspan></text>
+</g>
+<text x="505" y="454" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">radical</text>
+<text x="28" y="492" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">a&lt;b &amp; c&gt;d</text>
+<g transform="translate(310 492)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">a</tspan>&lt;<tspan font-style="italic">b</tspan> &amp; <tspan font-style="italic">c</tspan>&gt;<tspan font-style="italic">d</tspan></text>
+</g>
+<text x="505" y="492" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">escaping</text>
+<text x="28" y="518" font-family="Libertinus Serif" font-size="8" fill="#000000" text-anchor="start" dominant-baseline="auto">A barred run (\sqrt or a \dfrac part) has no spaces; \dfrac must end the expression.</text>
+</svg>

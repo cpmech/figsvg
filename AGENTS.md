@@ -1,8 +1,9 @@
 # AGENTS.md
 
 `figsvg` is a pure-Rust SVG canvas for technical diagrams: primitives, a frozen style table, plain
-text labels and annotation helpers (arrowheads, dimensions, supports, leaders). It has no plotting,
-no mesh, no HTML and no dependency. Output is deterministic: the same input writes the same bytes.
+text labels, a small LaTeX-subset math typesetter and annotation helpers (arrowheads, dimensions,
+supports, leaders). It has no plotting, no mesh, no HTML and no dependency. Output is deterministic:
+the same input writes the same bytes.
 
 ## Commands
 
@@ -38,6 +39,7 @@ no mesh, no HTML and no dependency. Output is deterministic: the same input writ
 - `src/style.rs` — the frozen style table and the palette.
 - `src/annotate.rs` — arrowheads, load arrows, dimensions, supports, symmetry lines, leaders.
 - `src/geom.rs` — geometry helpers; `src/lib.rs` — the public surface.
+- `src/math.rs` — the LaTeX-subset typesetter; `examples/math_sheet.rs` regenerates `assets/math-sheet.svg`.
 - `assets/style-sheet.{svg,png}` — visual reference; `examples/style_sheet.rs` regenerates it.
 
 ## Release

@@ -49,6 +49,40 @@ only; there is no skew and no non-uniform scale.
 `λ`, `σ` and `ε`; no TeX tool is involved. `Canvas::label` places an SVG fragment with the advance
 width, height above the baseline, and depth below it carried by a `Label`.
 
+## Math labels
+
+`figsvg::math::label` typesets a small LaTeX subset into a `Label` made of one `<text>` element and
+nested `<tspan>`s. No font metrics are read and no external tool runs, so the reported width is zero;
+place the label with `Anchor::StartBaseline`. Latin and Greek letters are italic; digits, operators,
+punctuation, and `\mathrm` runs are upright.
+
+```rust
+use figsvg::math;
+use figsvg::{Anchor, Canvas};
+
+let mut canvas = Canvas::new(200.0, 80.0);
+let label = math::label(r"x_1^2 + \alpha", 10.7).unwrap();
+canvas.label(&label, [20.0, 40.0], Anchor::StartBaseline);
+assert!(canvas.finish().contains("font-style=\"italic\""));
+```
+
+The grammar is:
+
+- Greek letters `\alpha` through `\omega`, and `\Gamma` through `\Omega`.
+- The symbols `\pm`, `\mp`, `\cdot`, `\times`, `\le`, `\ge`, `\ne`, `\approx`, `\to`, `\infty`,
+  `\partial`, and `\nabla`.
+- Scripts `_x`, `_{ab}`, `^x`, and `^{ab}`, nested one level.
+- `\sqrt{x}`, the radical glyph followed by a barred radicand.
+- `\frac{a}{b}`, an inline solidus, and `\dfrac{a}{b}`, a stacked fraction that must end the
+  expression.
+- `\mathrm{...}`, an upright run.
+- Any other character is literal text, XML-escaped.
+
+A barred run, which is a radicand or a `\dfrac` part, may not contain a space because librsvg stops
+an overline at the first space. Scripts inside a barred run use Unicode subscript and superscript
+characters, since a shifted `<tspan>` would break the bar. Because `\dfrac` has no width to advance
+the pen, nothing may follow it, and its stack is centered on the label origin.
+
 ## Style sheet
 
 [The style sheet](https://raw.githubusercontent.com/cpmech/figsvg/master/assets/style-sheet.svg) is
@@ -82,8 +116,9 @@ src/canvas.rs     page, groups, primitives, text, labels, finish, save
 src/style.rs      the frozen style table (weights, label sizes, arrowhead, hatch) and palette
 src/annotate.rs   dimensions, leaders, supports, load arrows, symmetry lines
 src/geom.rs       small geometry helpers (Pt, distance, interpolation, normalization)
-examples/         the style-sheet program
-assets/           generated SVG/PNG of the style sheet
+src/math.rs       the LaTeX-subset math typesetter
+examples/         the style-sheet and math-sheet programs
+assets/           generated SVG/PNG of the reference sheets
 ```
 
 ## Provenance

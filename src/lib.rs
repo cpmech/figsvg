@@ -4,6 +4,7 @@
 pub mod annotate;
 pub mod canvas;
 pub mod geom;
+pub mod math;
 pub mod style;
 
 pub use annotate::*;
