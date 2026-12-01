@@ -126,8 +126,3 @@ src/math.rs       the LaTeX-subset math typesetter
 examples/         the style-sheet and math-sheet programs
 assets/           generated SVG/PNG of the reference sheets
 ```
-
-## Provenance
-
-The 2D layout, bounds and boundary-segment ideas are adapted from `pedroso_mesher`'s MIT-licensed
-`src/core/io/svg.rs`.
