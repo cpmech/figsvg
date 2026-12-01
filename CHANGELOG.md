@@ -26,9 +26,9 @@ All notable changes to this project are documented in this file. The format foll
 - Plain-text labels: `Label` carries an SVG fragment with its advance width, height, and depth, and
   `Canvas::label` places it. Text is Libertinus Serif; Unicode symbols are written directly and no
   TeX tool is invoked.
-- `figsvg::math`, a dependency-free LaTeX-subset typesetter for labels: Greek letters and symbols,
-  scripts, radicals, inline and stacked fractions, upright `\mathrm` runs, and escaped literal text.
-- A generated style-sheet reference in SVG and PNG that exercises the line weights, palette,
-  supports, dimensions, and annotation symbols.
+- `figsvg::math` (`label` and `label_color`), a dependency-free LaTeX-subset typesetter for labels:
+  Greek letters and symbols, scripts with baseline restoration, radicals, inline and standalone
+  stacked fractions, upright `\mathrm` runs, and escaped literal text.
+- Generated style-sheet and math-sheet visual references in `assets/`.
 - The determinism guarantee: identical drawing commands produce byte-identical SVG, with no wall
   clock, no random identifiers, and no hash-order iteration in the output.

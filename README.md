@@ -51,10 +51,11 @@ width, height above the baseline, and depth below it carried by a `Label`.
 
 ## Math labels
 
-`figsvg::math::label` typesets a small LaTeX subset into a `Label` made of one `<text>` element and
-nested `<tspan>`s. No font metrics are read and no external tool runs, so the reported width is zero;
-place the label with `Anchor::StartBaseline`. Latin and Greek letters are italic; digits, operators,
-punctuation, and `\mathrm` runs are upright.
+`figsvg::math::label` (black ink) and `figsvg::math::label_color` (custom `Color`) typeset a small
+LaTeX subset into a `Label` made of one `<text>` element and nested `<tspan>`s. No font metrics are
+read and no external tool runs, so the reported width is zero; place the label with
+`Anchor::StartBaseline`. Latin and Greek letters are italic; digits, operators, punctuation, and
+`\mathrm` runs are upright.
 
 ```rust
 use figsvg::math;
@@ -68,28 +69,32 @@ assert!(canvas.finish().contains("font-style=\"italic\""));
 
 The grammar is:
 
-- Greek letters `\alpha` through `\omega`, and `\Gamma` through `\Omega`.
+- Greek letters `\alpha` through `\omega`, `\Gamma` through `\Omega`, and the variants `\varepsilon`,
+  `\vartheta`, `\varrho`, `\varsigma`, and `\varphi`.
 - The symbols `\pm`, `\mp`, `\cdot`, `\times`, `\le`, `\ge`, `\ne`, `\approx`, `\to`, `\infty`,
   `\partial`, and `\nabla`.
-- Scripts `_x`, `_{ab}`, `^x`, and `^{ab}`, nested one level.
+- Scripts `_x`, `_{ab}`, `^x`, and `^{ab}`, which may nest outside barred runs and return subsequent
+  text to the enclosing baseline.
 - `\sqrt{x}`, the radical glyph followed by a barred radicand.
-- `\frac{a}{b}`, an inline solidus, and `\dfrac{a}{b}`, a stacked fraction that must end the
-  expression.
+- `\frac{a}{b}`, an inline solidus, and `\dfrac{a}{b}`, a standalone stacked fraction.
 - `\mathrm{...}`, an upright run.
 - Any other character is literal text, XML-escaped.
 
 A barred run, which is a radicand or a `\dfrac` part, may not contain a space because librsvg stops
-an overline at the first space. Scripts inside a barred run use Unicode subscript and superscript
-characters, since a shifted `<tspan>` would break the bar. Because `\dfrac` has no width to advance
-the pen, nothing may follow it, and its stack is centered on the label origin.
+an overline at the first space. Scripts inside a barred run must be flat and use Unicode subscript
+and superscript characters, since a shifted `<tspan>` would break the bar. Because `\dfrac` has no
+font metrics to position it at an inline pen offset or advance past it, it must stand alone as the
+entire expression, with its stack centered on the label origin.
 
 ## Style sheet
 
-[The style sheet](https://raw.githubusercontent.com/cpmech/figsvg/master/assets/style-sheet.svg) is
+[The style sheet](https://raw.githubusercontent.com/cpmech/figsvg/main/assets/style-sheet.svg) is
 the visual reference for the frozen style: line weights, palette, supports, dimensions, and the
-annotation symbols. `cargo run --example style_sheet` regenerates it.
+annotation symbols. `cargo run --example style_sheet` regenerates it, and
+`cargo run --example math_sheet` regenerates
+[the math sheet](https://raw.githubusercontent.com/cpmech/figsvg/main/assets/math-sheet.svg).
 
-The style-sheet assets stay out of the published package: they are development references, and
+The reference-sheet assets stay out of the published package: they are development references, and
 crates.io resolves a relative README link against crates.io rather than against files in the crate.
 The absolute repository URL works on every surface.
 
@@ -106,7 +111,8 @@ cargo check --target wasm32-unknown-unknown
 zscripts/check-american-english.bash .
 ```
 
-It also regenerates the style sheet and checks its md5 against the value recorded in `AGENTS.md`.
+It also regenerates both reference sheets and checks their md5 digests against the values recorded in
+`AGENTS.md`.
 
 ## Layout
 

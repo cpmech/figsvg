@@ -7,10 +7,10 @@
 use std::path::Path;
 
 use figsvg::math;
-use figsvg::{Anchor, Canvas, Color, Stroke, GRAY_LIGHT};
+use figsvg::{Anchor, Canvas, Color, Stroke, GRAY_LIGHT, STEEL_BLUE};
 
 fn main() -> std::io::Result<()> {
-    let mut canvas = Canvas::new(620.0, 540.0);
+    let mut canvas = Canvas::new(620.0, 580.0);
     let ink = Color::BLACK;
 
     canvas.text("Math labels", [28.0, 34.0], 15.0, Anchor::StartBaseline, ink);
@@ -26,31 +26,32 @@ fn main() -> std::io::Result<()> {
     canvas.text("construct", [505.0, 80.0], 8.0, Anchor::StartBaseline, ink);
     canvas.line([28.0, 88.0], [592.0, 88.0], &Stroke::hairline().with_color(GRAY_LIGHT));
 
-    let rows = [
-        (r"\alpha \beta \gamma", "Greek letters"),
-        (r"\pm \le \to \infty", "symbols"),
-        (r"x", "variable, italic"),
-        (r"\mathrm{max}", "upright run"),
-        (r"x_1", "subscript"),
-        (r"x^2", "superscript"),
-        (r"x^{a_b}", "nested script"),
-        (r"\frac{a}{b}", "inline fraction"),
-        (r"\dfrac{a}{b}", "stacked fraction"),
-        (r"\sqrt{x_1}", "radical"),
-        (r"a<b & c>d", "escaping"),
+    let rows: [(&str, &str, Color); 12] = [
+        (r"\alpha \beta \gamma \kappa \pi \Omega", "Greek letters", ink),
+        (r"\pm \le \to \infty", "symbols", ink),
+        (r"x", "variable, italic", ink),
+        (r"\mathrm{max}", "upright run", ink),
+        (r"x_1^2 + \alpha", "scripts + baseline", ink),
+        (r"\sigma_t = -\eta_{cs} \sigma_s", "equation subscripts", ink),
+        (r"x^{a_b} + 1", "nested script", ink),
+        (r"\frac{t_s}{t_n}", "inline fraction", ink),
+        (r"\dfrac{a}{b}", "stacked fraction", ink),
+        (r"\sqrt{x_1}", "radical", ink),
+        (r"\beta = 1.43", "colored label", STEEL_BLUE),
+        (r"a<b & c>d", "escaping", ink),
     ];
 
-    for (index, (source, construct)) in rows.iter().enumerate() {
+    for (index, (source, construct, color)) in rows.iter().enumerate() {
         let y = 112.0 + index as f64 * 38.0;
         canvas.text(source, [28.0, y], 9.5, Anchor::StartBaseline, ink);
-        let typeset = math::label(source, 17.0).expect("the sheet expressions are valid");
+        let typeset = math::label_color(source, 17.0, *color).expect("the sheet expressions are valid");
         canvas.label(&typeset, [310.0, y], Anchor::StartBaseline);
         canvas.text(construct, [505.0, y], 8.5, Anchor::StartBaseline, ink);
     }
 
     canvas.text(
-        r"A barred run (\sqrt or a \dfrac part) has no spaces; \dfrac must end the expression.",
-        [28.0, 518.0],
+        r"A barred run (\sqrt or a \dfrac part) has no spaces; \dfrac must stand alone.",
+        [28.0, 558.0],
         8.0,
         Anchor::StartBaseline,
         ink,

@@ -12,7 +12,7 @@ pub const MEDIUM_PX: f64 = 0.93;
 /// Width of heavy lines: model boundaries and panel frames.
 pub const HEAVY_PX: f64 = 1.33;
 
-/// Primary analytical curves (1.4 pt printed)
+/// Width of primary analytical curves (1.4 pt printed).
 pub const CURVE_PX: f64 = 1.87;
 
 /// Size of label text.
@@ -48,23 +48,23 @@ pub const DIM_OFFSET_PX: f64 = 12.0;
 /// Length by which an extension line runs past its dimension line.
 pub const DIM_EXTENSION_PX: f64 = 3.0;
 
-/// Outer or normal surface, upper branch
+/// Accent color for outer or normal surfaces and upper branches.
 pub const TERRACOTTA: Color = Color::new(0xc9, 0x55, 0x3d);
 
-/// Inner or subloading surface, reference branch
+/// Accent color for inner or subloading surfaces and reference branches.
 pub const STEEL_BLUE: Color = Color::new(0x2f, 0x6f, 0x9f);
 
-/// Highlights, used by the continuation flowchart
+/// Accent color for highlights and secondary markers.
 pub const PLUM: Color = Color::new(0x6a, 0x4c, 0x93);
 
-/// Dashed envelopes
+/// Neutral gray for dashed envelopes and secondary branches.
 pub const GRAY_MID: Color = Color::new(0x8c, 0x8c, 0x8c);
 
-/// Cross-panel alignment
+/// Light gray for cross-panel alignment guides.
 pub const GRAY_LIGHT: Color = Color::new(0xb5, 0xb5, 0xb5);
 
 /// An opaque color in 8-bit sRGB channels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Color {
     /// Red channel.
     pub r: u8,

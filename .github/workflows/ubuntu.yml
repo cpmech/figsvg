@@ -26,7 +26,7 @@ jobs:
         with:
           args: --workspace
           ignore-filename-regex: 'examples/'
-          # Measured all-tests line coverage is 98.97%; floor 98.
+          # Measured all-tests line coverage is 99.39%; floor 98.
           min-lines: 98
           upload: true
   wasm:

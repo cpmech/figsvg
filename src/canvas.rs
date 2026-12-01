@@ -159,6 +159,7 @@ impl Transform {
 /// baseline. The three dimensions describe the same origin: [`Label::width_px`] is the
 /// advance width, [`Label::height_px`] the height above the baseline, and
 /// [`Label::depth_px`] the depth below it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     /// The SVG fragment to draw.
     pub fragment: String,
@@ -207,9 +208,10 @@ impl Canvas {
 
     /// Draws a straight segment from `a` to `b`.
     ///
-    /// The element is skipped if a coordinate is not finite.
+    /// The element is skipped if a coordinate or stroke value is not finite, or if a
+    /// stroke length is negative.
     pub fn line(&mut self, a: Pt, b: Pt, stroke: &Stroke) {
-        if !all_finite(&[a[0], a[1], b[0], b[1]]) {
+        if !all_finite(&[a[0], a[1], b[0], b[1]]) || !stroke_valid(stroke) {
             return;
         }
         let element = format!(
@@ -226,10 +228,10 @@ impl Canvas {
 
     /// Draws a connected open line through `pts`.
     ///
-    /// The element is skipped if there are fewer than two points or any coordinate
-    /// is not finite.
+    /// The element is skipped if there are fewer than two points, any coordinate or
+    /// stroke value is not finite, or a stroke length is negative.
     pub fn polyline(&mut self, pts: &[Pt], stroke: &Stroke) {
-        if pts.len() < 2 || !points_finite(pts) {
+        if pts.len() < 2 || !points_finite(pts) || !stroke_valid(stroke) {
             return;
         }
         let element = format!(
@@ -243,10 +245,10 @@ impl Canvas {
 
     /// Draws a closed polygon through `pts`, optionally filled.
     ///
-    /// The element is skipped if there are fewer than three points or any coordinate
-    /// is not finite.
+    /// The element is skipped if there are fewer than three points, any coordinate or
+    /// stroke value is not finite, or a stroke length is negative.
     pub fn polygon(&mut self, pts: &[Pt], stroke: &Stroke, fill: Option<Color>) {
-        if pts.len() < 3 || !points_finite(pts) {
+        if pts.len() < 3 || !points_finite(pts) || !stroke_valid(stroke) {
             return;
         }
         let element = format!(
@@ -261,9 +263,10 @@ impl Canvas {
     /// Appends raw SVG path data, optionally filled.
     ///
     /// The data is escaped for XML but otherwise emitted verbatim; the caller supplies
-    /// valid path syntax with finite numbers. The element is not emitted for empty data.
+    /// valid path syntax with finite numbers. The element is skipped if `d` is empty, a
+    /// stroke value is not finite, or a stroke length is negative.
     pub fn path(&mut self, d: &str, stroke: &Stroke, fill: Option<Color>) {
-        if d.is_empty() {
+        if d.is_empty() || !stroke_valid(stroke) {
             return;
         }
         let element = format!("<path d=\"{}\"{}{} />", escape(d), stroke_attributes(stroke), fill_attribute(fill));
@@ -272,9 +275,10 @@ impl Canvas {
 
     /// Draws an axis-aligned rectangle with its top-left corner at `(x, y)`.
     ///
-    /// The element is skipped if a coordinate or dimension is not finite.
+    /// The element is skipped if a coordinate, dimension, or stroke value is not finite,
+    /// if `w` or `h` is negative, or if a stroke length is negative.
     pub fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, stroke: &Stroke, fill: Option<Color>) {
-        if !all_finite(&[x, y, w, h]) {
+        if !all_finite(&[x, y, w, h]) || w < 0.0 || h < 0.0 || !stroke_valid(stroke) {
             return;
         }
         let element = format!(
@@ -291,10 +295,10 @@ impl Canvas {
 
     /// Draws a circle centered at `c` with radius `r`.
     ///
-    /// The element is skipped if the center or the radius is not finite, or if the
-    /// radius is negative.
+    /// The element is skipped if the center, radius, or stroke is not finite, if the
+    /// radius is negative, or if a stroke length is negative.
     pub fn circle(&mut self, c: Pt, r: f64, stroke: &Stroke, fill: Option<Color>) {
-        if !all_finite(&[c[0], c[1], r]) || r < 0.0 {
+        if !all_finite(&[c[0], c[1], r]) || r < 0.0 || !stroke_valid(stroke) {
             return;
         }
         let element = format!(
@@ -356,9 +360,9 @@ impl Canvas {
     /// Draws text in Libertinus Serif, the plain-text face for the figures.
     ///
     /// XML special characters are escaped. The element is skipped if the anchor point
-    /// or the font size is not finite.
+    /// or the font size is not finite, or if `size_px` is not positive.
     pub fn text(&mut self, s: &str, at: Pt, size_px: f64, anchor: Anchor, color: Color) {
-        if !all_finite(&[at[0], at[1], size_px]) {
+        if !all_finite(&[at[0], at[1], size_px]) || size_px <= 0.0 {
             return;
         }
         let element = format!(
@@ -553,6 +557,16 @@ fn all_finite(values: &[f64]) -> bool {
 
 fn points_finite(pts: &[Pt]) -> bool {
     pts.iter().all(|point| point[0].is_finite() && point[1].is_finite())
+}
+
+fn stroke_valid(stroke: &Stroke) -> bool {
+    if !stroke.width.is_finite() || stroke.width < 0.0 {
+        return false;
+    }
+    match stroke.dash {
+        None => true,
+        Some((on, off)) => on.is_finite() && off.is_finite() && on >= 0.0 && off >= 0.0,
+    }
 }
 
 /// Formats a finite number for an SVG attribute.
@@ -1161,5 +1175,51 @@ mod tests {
             canvas
         }
         assert_eq!(draw().finish(), draw().finish());
+    }
+
+    #[test]
+    fn invalid_strokes_empty_paths_and_negative_sizes_are_skipped() {
+        let nan_width = Stroke::hairline().with_width(f64::NAN);
+        let neg_width = Stroke::hairline().with_width(-0.5);
+        let nan_dash = Stroke::hairline().with_dash(f64::NAN, 2.0);
+        let neg_dash = Stroke::hairline().with_dash(2.0, -1.0);
+        let zero_width = Stroke::hairline().with_width(0.0);
+
+        let mut canvas = Canvas::new(100.0, 50.0);
+        canvas.line([0.0, 0.0], [10.0, 10.0], &nan_width);
+        canvas.line([0.0, 0.0], [10.0, 10.0], &neg_width);
+        canvas.line([0.0, 0.0], [10.0, 10.0], &nan_dash);
+        canvas.line([0.0, 0.0], [10.0, 10.0], &neg_dash);
+        canvas.polyline(&[[0.0, 0.0], [1.0, 1.0]], &nan_width);
+        canvas.polygon(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], &neg_width, None);
+        canvas.path("", &Stroke::hairline(), None);
+        canvas.path("M 0 0 L 1 1", &nan_width, None);
+        canvas.rect(0.0, 0.0, -5.0, 10.0, &Stroke::hairline(), None);
+        canvas.rect(0.0, 0.0, 10.0, -5.0, &Stroke::hairline(), None);
+        canvas.circle([5.0, 5.0], 2.0, &nan_dash, None);
+        canvas.text("x", [0.0, 0.0], 0.0, Anchor::StartBaseline, Color::BLACK);
+        canvas.text("x", [0.0, 0.0], -5.0, Anchor::StartBaseline, Color::BLACK);
+        canvas.group(None, None, |inner| {
+            inner.circle([5.0, 5.0], 2.0, &zero_width, Some(Color::BLACK));
+        });
+        assert_eq!(
+            canvas.finish(),
+            svg_with(&[
+                "<g>",
+                "  <circle cx=\"5\" cy=\"5\" r=\"2\" stroke=\"#000000\" stroke-width=\"0\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"#000000\" />",
+                "</g>",
+            ])
+        );
+    }
+
+    #[test]
+    fn save_writes_the_same_bytes_as_finish() {
+        let mut canvas = Canvas::new(40.0, 20.0);
+        canvas.line([0.0, 0.0], [40.0, 20.0], &Stroke::hairline());
+        let path = std::env::temp_dir().join(format!("figsvg-save-test-{}.svg", std::process::id()));
+        canvas.save(&path).expect("temp file must write");
+        let saved = std::fs::read_to_string(&path).expect("temp file must read");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(saved, canvas.finish());
     }
 }
