@@ -1,7 +1,7 @@
 //! The frozen style table for the figures.
 //!
 //! All dimensions are page pixels; at native size one pixel is 0.75 pt. Ink is black,
-//! the page is transparent, and fills are either absent or a solid color, never gray.
+//! the page is transparent, and fills are either absent or a solid color from the palette.
 
 /// Width of hairlines: hatching, leader lines, and dashes.
 pub const HAIRLINE_PX: f64 = 0.53;
@@ -63,6 +63,18 @@ pub const GRAY_MID: Color = Color::new(0x8c, 0x8c, 0x8c);
 /// Light gray for cross-panel alignment guides.
 pub const GRAY_LIGHT: Color = Color::new(0xb5, 0xb5, 0xb5);
 
+/// Soft terracotta tint for shaded callouts and highlighted regions.
+pub const TERRACOTTA_TINT: Color = Color::new(0xf9, 0xec, 0xe9);
+
+/// Soft steel-blue tint for shaded regions and secondary highlights.
+pub const STEEL_BLUE_TINT: Color = Color::new(0xe8, 0xf0, 0xf6);
+
+/// Soft plum tint for highlighted steps and extended algorithm blocks.
+pub const PLUM_TINT: Color = Color::new(0xef, 0xeb, 0xf3);
+
+/// Soft neutral gray tint for shaded regions.
+pub const GRAY_TINT: Color = Color::new(0xf3, 0xf3, 0xf3);
+
 /// An opaque color in 8-bit sRGB channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Color {
@@ -90,6 +102,24 @@ impl Color {
     pub fn to_hex(self) -> String {
         let Color { r, g, b } = self;
         format!("#{r:02x}{g:02x}{b:02x}")
+    }
+
+    /// Blends linearly between `self` (`t = 0`) and `other` (`t = 1`).
+    ///
+    /// Values of `t` outside `[0, 1]` are clamped; non-finite values default to `0`.
+    pub fn lerp(self, other: Color, t: f64) -> Self {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        let mix = |a: u8, b: u8| -> u8 { (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u8 };
+        Self {
+            r: mix(self.r, other.r),
+            g: mix(self.g, other.g),
+            b: mix(self.b, other.b),
+        }
+    }
+
+    /// Mixes `self` over white with coverage `weight` (`0` is white, `1` is `self`).
+    pub fn tint(self, weight: f64) -> Self {
+        Self::WHITE.lerp(self, weight)
     }
 }
 
@@ -226,5 +256,19 @@ mod tests {
         assert_eq!(stroke.width, 2.0);
         assert_eq!(stroke.color, Color::WHITE);
         assert_eq!(stroke.dash, Some((1.0, 2.0)));
+    }
+
+    #[test]
+    fn tint_and_lerp_mix_deterministically() {
+        assert_eq!(TERRACOTTA_TINT.to_hex(), "#f9ece9");
+        assert_eq!(STEEL_BLUE_TINT.to_hex(), "#e8f0f6");
+        assert_eq!(PLUM_TINT.to_hex(), "#efebf3");
+        assert_eq!(GRAY_TINT.to_hex(), "#f3f3f3");
+
+        assert_eq!(Color::WHITE.lerp(Color::BLACK, 0.0), Color::WHITE);
+        assert_eq!(Color::WHITE.lerp(Color::BLACK, 1.0), Color::BLACK);
+        assert_eq!(Color::WHITE.lerp(Color::BLACK, f64::NAN), Color::WHITE);
+        assert_eq!(Color::WHITE.lerp(Color::BLACK, 2.0), Color::BLACK);
+        assert_eq!(PLUM.tint(0.11), PLUM_TINT);
     }
 }

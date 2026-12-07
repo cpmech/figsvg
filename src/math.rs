@@ -8,22 +8,26 @@
 //!
 //! - Greek letters (`\alpha` through `\omega`, `\Gamma` through `\Omega`, plus `\varepsilon`,
 //!   `\vartheta`, `\varrho`, `\varsigma`, and `\varphi`) and the operators `\pm`, `\mp`,
-//!   `\cdot`, `\times`, `\le`, `\ge`, `\ne`, `\approx`, `\to`, `\infty`, `\partial`, `\nabla`.
+//!   `\cdot`, `\times`, `\le`, `\ge`, `\ne`, `\approx`, `\to`, `\rightarrow`, `\leftarrow`,
+//!   `\Rightarrow`, `\Leftarrow`, `\leftrightarrow`, `\equiv`, `\in`, `\notin`, `\Vert`,
+//!   `\|`, `\infty`, `\partial`, `\nabla`, plus spacing commands `\,`, `\;`, `\:`, `\quad`.
 //! - Scripts `_x`, `_{ab}`, `^x`, `^{ab}` at 0.72em, with pixel `dy` shifts that return
 //!   subsequent glyphs to the enclosing baseline.
 //! - `\sqrt{x}`, which draws the radical glyph and an overline over the radicand.
 //! - `\frac{a}{b}`, an inline solidus `a/b`.
 //! - `\dfrac{a}{b}`, a stacked fraction that must stand alone as the entire expression.
-//! - `\mathrm{...}`, an upright run.
+//! - `\mathrm{...}` and `\text{...}` for upright runs, `\mathbf{...}` for bold upright runs,
+//!   `\bm{...}` for bold math runs, `\mathbb{...}` for uppercase blackboard-bold symbols, and
+//!   `\underline{...}` for underlined runs.
 //! - Any other character is literal text and is XML-escaped.
 //!
-//! Latin and Greek letters are italic; digits, operators, punctuation, and `\mathrm`
-//! runs are upright. A barred run (a radicand or a `\dfrac` part) may not contain a
+//! Latin and Greek letters are italic; digits, operators, punctuation, and `\mathrm` or
+//! `\text` runs are upright. A barred run (a radicand or a `\dfrac` part) may not contain a
 //! space, because librsvg stops an overline at the first space; scripts inside a barred
 //! run must be flat and are written with Unicode subscript and superscript characters,
 //! since a shifted `<tspan>` would break the bar.
 
-use crate::canvas::{escape, fmt_number, Label};
+use crate::canvas::{escape, fmt_number, Anchor, Label};
 use crate::style::Color;
 
 /// A static error message returned by [`label`] and [`label_color`].
@@ -55,7 +59,7 @@ const DFRAC_ALONE: StrError = "\\dfrac must stand alone as the entire expression
 
 /// Typesets a limited math expression in black ink into a label ready for `Canvas::label`.
 ///
-/// Place the returned label with [`Anchor::StartBaseline`](crate::Anchor::StartBaseline)
+/// Place the returned label with [`Anchor::StartBaseline`]
 /// (or centered on the origin for a standalone `\dfrac`); its width is not measured, so
 /// anchors that shift by width have no horizontal effect. The reported width is `0.0`,
 /// and the height and depth are fixed approximations of 1.75em and 0.7em.
@@ -78,14 +82,33 @@ pub fn label(expr: &str, size_px: f64) -> Result<Label, StrError> {
 ///
 /// Returns the same errors as [`label`].
 pub fn label_color(expr: &str, size_px: f64, color: Color) -> Result<Label, StrError> {
+    label_aligned(expr, size_px, Anchor::StartBaseline, color)
+}
+
+/// Typesets a limited math expression in `color` with a horizontal `text-anchor` from `anchor`.
+///
+/// Horizontal centering (`Anchor::MiddleBaseline`, `Anchor::MiddleTop`, `Anchor::MiddleBottom`)
+/// and right alignment (`End*`) use SVG `text-anchor`, while keeping `dominant-baseline="auto"`
+/// so script baseline offsets remain anchored to the alphabetic baseline.
+///
+/// # Errors
+///
+/// Returns the same errors as [`label`].
+pub fn label_aligned(expr: &str, size_px: f64, anchor: Anchor, color: Color) -> Result<Label, StrError> {
     if !size_px.is_finite() || size_px <= 0.0 {
         return Err("font size must be finite and positive");
     }
     let parsed = Parser::new(expr).parse()?;
+    let text_anchor = match anchor {
+        Anchor::StartBaseline | Anchor::StartTop | Anchor::StartBottom => "start",
+        Anchor::MiddleBaseline | Anchor::MiddleTop | Anchor::MiddleBottom => "middle",
+        Anchor::EndBaseline | Anchor::EndTop | Anchor::EndBottom => "end",
+    };
     let mut fragment = format!(
-        "<text x=\"0\" y=\"0\" font-family=\"Libertinus Serif\" font-size=\"{}\" fill=\"{}\" text-anchor=\"start\" dominant-baseline=\"auto\">",
+        "<text x=\"0\" y=\"0\" font-family=\"Libertinus Serif\" font-size=\"{}\" fill=\"{}\" text-anchor=\"{}\" dominant-baseline=\"auto\">",
         fmt_number(size_px),
-        color.to_hex()
+        color.to_hex(),
+        text_anchor
     );
     match parsed {
         Expr::Inline(nodes) => {
@@ -108,9 +131,18 @@ pub fn label_color(expr: &str, size_px: f64, color: Color) -> Result<Label, StrE
 
 /// The style of a text run.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Style {
-    Italic,
-    Upright,
+struct Style {
+    italic: bool,
+    bold: bool,
+    underline: bool,
+}
+
+/// Active parsing style flags inherited across brace groups.
+#[derive(Clone, Copy, Default)]
+struct StyleMode {
+    upright: bool,
+    bold: bool,
+    underline: bool,
 }
 
 /// Top-level form of a parsed math expression.
@@ -150,7 +182,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse(mut self) -> Result<Expr, StrError> {
-        let nodes = self.parse_sequence(true, false)?;
+        let nodes = self.parse_sequence(true, StyleMode::default())?;
         if self.pos != self.input.len() {
             return Err("unbalanced braces");
         }
@@ -162,7 +194,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses until the end of the input or an unmatched closing brace.
-    fn parse_sequence(&mut self, top_level: bool, upright: bool) -> Result<Vec<Node>, StrError> {
+    fn parse_sequence(&mut self, top_level: bool, mode: StyleMode) -> Result<Vec<Node>, StrError> {
         let mut nodes = Vec::new();
         while let Some(ch) = self.peek() {
             if ch == '}' {
@@ -170,25 +202,25 @@ impl<'a> Parser<'a> {
             }
             self.bump();
             match ch {
-                '\\' => self.parse_command(&mut nodes, top_level, upright)?,
+                '\\' => self.parse_command(&mut nodes, top_level, mode)?,
                 '_' | '^' => {
                     let superscript = ch == '^';
-                    let body = self.parse_script_argument(upright)?;
+                    let body = self.parse_script_argument(mode)?;
                     nodes.push(Node::Script { superscript, body });
                 }
                 '{' => {
-                    let group = self.parse_group(upright, false)?;
+                    let group = self.parse_group(mode, false)?;
                     nodes.extend(group);
                 }
-                other => push_run(&mut nodes, other, style_for(other, upright)),
+                other => push_run(&mut nodes, other, style_for(other, mode)),
             }
         }
         Ok(nodes)
     }
 
     /// Parses the body of a brace group whose opening brace has been consumed.
-    fn parse_group(&mut self, upright: bool, argument: bool) -> Result<Vec<Node>, StrError> {
-        let nodes = self.parse_sequence(false, upright)?;
+    fn parse_group(&mut self, mode: StyleMode, argument: bool) -> Result<Vec<Node>, StrError> {
+        let nodes = self.parse_sequence(false, mode)?;
         if self.peek() != Some('}') {
             return Err("unbalanced braces");
         }
@@ -200,37 +232,37 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses a braced command argument.
-    fn parse_argument(&mut self, upright: bool) -> Result<Vec<Node>, StrError> {
+    fn parse_argument(&mut self, mode: StyleMode) -> Result<Vec<Node>, StrError> {
         if self.peek() != Some('{') {
             return Err("expected a braced argument");
         }
         self.bump();
-        self.parse_group(upright, true)
+        self.parse_group(mode, true)
     }
 
     /// Parses the argument of `_` or `^`: a brace group or one token.
-    fn parse_script_argument(&mut self, upright: bool) -> Result<Vec<Node>, StrError> {
+    fn parse_script_argument(&mut self, mode: StyleMode) -> Result<Vec<Node>, StrError> {
         match self.peek() {
             None | Some('}') => Err("empty argument"),
             Some('{') => {
                 self.bump();
-                self.parse_group(upright, true)
+                self.parse_group(mode, true)
             }
             Some('\\') => {
                 self.bump();
                 let mut body = Vec::new();
-                self.parse_command(&mut body, false, upright)?;
+                self.parse_command(&mut body, false, mode)?;
                 Ok(body)
             }
             Some(ch) => {
                 self.bump();
-                Ok(vec![Node::Run(ch.to_string(), style_for(ch, upright))])
+                Ok(vec![Node::Run(ch.to_string(), style_for(ch, mode))])
             }
         }
     }
 
     /// Parses one command after its backslash has been consumed.
-    fn parse_command(&mut self, nodes: &mut Vec<Node>, top_level: bool, upright: bool) -> Result<(), StrError> {
+    fn parse_command(&mut self, nodes: &mut Vec<Node>, top_level: bool, mode: StyleMode) -> Result<(), StrError> {
         let start = self.pos;
         while let Some(ch) = self.peek() {
             if ch.is_ascii_alphabetic() {
@@ -241,29 +273,67 @@ impl<'a> Parser<'a> {
         }
         let name = &self.input[start..self.pos];
         if name.is_empty() {
-            return Err("unknown command");
+            let escaped = match self.peek() {
+                Some(',') => '\u{2009}',
+                Some(';') | Some(':') => '\u{2005}',
+                Some('|') => '‖',
+                _ => return Err("unknown command"),
+            };
+            self.bump();
+            push_run(
+                nodes,
+                escaped,
+                Style {
+                    italic: false,
+                    bold: mode.bold,
+                    underline: mode.underline,
+                },
+            );
+            return Ok(());
         }
         if let Some(ch) = lookup(name) {
-            push_run(nodes, ch, style_for(ch, upright));
+            push_run(nodes, ch, style_for(ch, mode));
             return Ok(());
         }
         match name {
+            "sin" | "cos" | "tan" | "ln" | "exp" | "min" | "max" | "det" | "tr" => {
+                for ch in name.chars() {
+                    push_run(
+                        nodes,
+                        ch,
+                        Style {
+                            italic: false,
+                            bold: mode.bold,
+                            underline: mode.underline,
+                        },
+                    );
+                }
+            }
+            "quad" => push_run(
+                nodes,
+                '\u{2003}',
+                Style {
+                    italic: false,
+                    bold: mode.bold,
+                    underline: mode.underline,
+                },
+            ),
             "sqrt" => {
-                let body = self.parse_argument(upright)?;
+                let body = self.parse_argument(mode)?;
                 reject_space(&body)?;
                 nodes.push(Node::Sqrt(body));
             }
             "frac" => {
-                let numerator = self.parse_argument(upright)?;
-                let denominator = self.parse_argument(upright)?;
+                let numerator = self.parse_argument(mode)?;
+                let denominator = self.parse_argument(mode)?;
                 nodes.push(Node::Frac { numerator, denominator });
             }
             "dfrac" => {
                 if !top_level || !nodes.is_empty() {
                     return Err(DFRAC_ALONE);
                 }
-                let numerator = self.parse_argument(upright)?;
-                let denominator = self.parse_argument(upright)?;
+                let numerator = self.parse_argument(mode)?;
+                let denominator = self.parse_argument(mode)?;
                 reject_space(&numerator)?;
                 reject_space(&denominator)?;
                 if self.peek().is_some() {
@@ -271,9 +341,47 @@ impl<'a> Parser<'a> {
                 }
                 self.stacked = Some((numerator, denominator));
             }
-            "mathrm" => {
-                let run = self.parse_argument(true)?;
+            "mathrm" | "text" => {
+                let run = self.parse_argument(StyleMode { upright: true, ..mode })?;
                 nodes.extend(run);
+            }
+            "mathbf" => {
+                let run = self.parse_argument(StyleMode {
+                    upright: true,
+                    bold: true,
+                    ..mode
+                })?;
+                nodes.extend(run);
+            }
+            "bm" => {
+                let run = self.parse_argument(StyleMode { bold: true, ..mode })?;
+                nodes.extend(run);
+            }
+            "underline" => {
+                let run = self.parse_argument(StyleMode { underline: true, ..mode })?;
+                nodes.extend(run);
+            }
+            "mathbb" => {
+                let body = self.parse_argument(StyleMode { upright: true, ..mode })?;
+                for node in body {
+                    match node {
+                        Node::Run(text, _) => {
+                            for ch in text.chars() {
+                                let mapped = double_struck(ch).ok_or("unsupported blackboard-bold symbol")?;
+                                push_run(
+                                    nodes,
+                                    mapped,
+                                    Style {
+                                        italic: false,
+                                        bold: mode.bold,
+                                        underline: mode.underline,
+                                    },
+                                );
+                            }
+                        }
+                        _ => return Err("unsupported blackboard-bold symbol"),
+                    }
+                }
             }
             _ => return Err("unknown command"),
         }
@@ -341,7 +449,15 @@ fn lookup(name: &str) -> Option<char> {
         "ge" => '≥',
         "ne" => '≠',
         "approx" => '≈',
-        "to" => '→',
+        "to" | "rightarrow" => '→',
+        "leftarrow" => '←',
+        "Rightarrow" => '⇒',
+        "Leftarrow" => '⇐',
+        "leftrightarrow" => '↔',
+        "equiv" => '≡',
+        "in" => '∈',
+        "notin" => '∉',
+        "Vert" => '‖',
         "infty" => '∞',
         "partial" => '∂',
         "nabla" => '∇',
@@ -349,12 +465,27 @@ fn lookup(name: &str) -> Option<char> {
     })
 }
 
+/// Maps an uppercase ASCII letter to its Unicode mathematical double-struck character.
+fn double_struck(ch: char) -> Option<char> {
+    Some(match ch {
+        'C' => 'ℂ',
+        'H' => 'ℍ',
+        'N' => 'ℕ',
+        'P' => 'ℙ',
+        'Q' => 'ℚ',
+        'R' => 'ℝ',
+        'Z' => 'ℤ',
+        'A'..='Z' => char::from_u32(0x1D538 + (ch as u32 - 'A' as u32))?,
+        _ => return None,
+    })
+}
+
 /// Returns the style of a literal character.
-fn style_for(ch: char, upright: bool) -> Style {
-    if !upright && is_letter(ch) {
-        Style::Italic
-    } else {
-        Style::Upright
+fn style_for(ch: char, mode: StyleMode) -> Style {
+    Style {
+        italic: !mode.upright && is_letter(ch),
+        bold: mode.bold,
+        underline: mode.underline,
     }
 }
 
@@ -427,12 +558,22 @@ fn render(nodes: &[Node], font_size_px: f64, baseline_y: f64, current_y: &mut f6
                 out.push_str("</tspan>");
             }
             Node::Sqrt(body) => {
-                render_positioned_run("√", Style::Upright, baseline_y, current_y, out);
+                let upright = Style {
+                    italic: false,
+                    bold: false,
+                    underline: false,
+                };
+                render_positioned_run("√", upright, baseline_y, current_y, out);
                 render_barred(body, out)?;
             }
             Node::Frac { numerator, denominator } => {
                 render(numerator, font_size_px, baseline_y, current_y, out)?;
-                render_positioned_run("/", Style::Upright, baseline_y, current_y, out);
+                let upright = Style {
+                    italic: false,
+                    bold: false,
+                    underline: false,
+                };
+                render_positioned_run("/", upright, baseline_y, current_y, out);
                 render(denominator, font_size_px, baseline_y, current_y, out)?;
             }
         }
@@ -472,20 +613,25 @@ fn render_positioned_run(text: &str, style: Style, baseline_y: f64, current_y: &
 /// shifted `<tspan>` moves the text away from the bar, so the leaves carry the
 /// decoration themselves and scripts become Unicode characters.
 fn render_barred(nodes: &[Node], out: &mut String) -> Result<(), StrError> {
+    let plain = Style {
+        italic: false,
+        bold: false,
+        underline: false,
+    };
     for node in nodes {
         match node {
             Node::Run(text, style) => render_run(text, *style, true, None, out),
             Node::Script { superscript, body } => {
                 let text = unicode_script_run(body, *superscript)?;
-                render_run(&text, Style::Upright, true, None, out);
+                render_run(&text, plain, true, None, out);
             }
             Node::Sqrt(body) => {
-                render_run("√", Style::Upright, true, None, out);
+                render_run("√", plain, true, None, out);
                 render_barred(body, out)?;
             }
             Node::Frac { numerator, denominator } => {
                 render_barred(numerator, out)?;
-                render_run("/", Style::Upright, true, None, out);
+                render_run("/", plain, true, None, out);
                 render_barred(denominator, out)?;
             }
         }
@@ -508,20 +654,27 @@ fn render_fraction_part(nodes: &[Node], y_px: f64, barred: bool, size_px: f64, o
     Ok(())
 }
 
-/// Writes one leaf run, wrapped in `<tspan>` when styled, overlined, or shifted.
+/// Writes one leaf run, wrapped in `<tspan>` when styled, underlined, overlined, or shifted.
 fn render_run(text: &str, style: Style, overline: bool, dy: Option<&str>, out: &mut String) {
-    if style == Style::Italic || overline || dy.is_some() {
+    if style.italic || style.bold || style.underline || overline || dy.is_some() {
         out.push_str("<tspan");
         if let Some(dy_text) = dy {
             out.push_str(" dy=\"");
             out.push_str(dy_text);
             out.push('"');
         }
-        if style == Style::Italic {
+        if style.italic {
             out.push_str(" font-style=\"italic\"");
         }
-        if overline {
+        if style.bold {
+            out.push_str(" font-weight=\"bold\"");
+        }
+        if style.underline && overline {
+            out.push_str(" text-decoration=\"underline overline\"");
+        } else if overline {
             out.push_str(" text-decoration=\"overline\"");
+        } else if style.underline {
+            out.push_str(" text-decoration=\"underline\"");
         }
         out.push('>');
         out.push_str(&escape(text));
@@ -880,5 +1033,39 @@ mod tests {
         assert_eq!(sized.width_px, 0.0);
         assert_eq!(sized.height_px, 17.5);
         assert_eq!(sized.depth_px, 7.0);
+    }
+
+    #[test]
+    fn bold_text_blackboard_underline_and_aligned_labels_work() {
+        let aligned = label_aligned(
+            r"\text{Solve }\mathbf{J}\,\delta\mathbf{x} = -\mathbf{y}",
+            10.0,
+            Anchor::MiddleBaseline,
+            Color::BLACK,
+        )
+        .unwrap();
+        assert!(aligned.fragment.contains("text-anchor=\"middle\""));
+        assert!(aligned.fragment.contains("Solve <tspan font-weight=\"bold\">J</tspan>"));
+        assert!(aligned
+            .fragment
+            .contains("<tspan font-style=\"italic\">δ</tspan><tspan font-weight=\"bold\">x</tspan>"));
+
+        let bold_greek = label(r"\bm{\sigma}_{\bm{1}} \leftarrow \mathbb{C}_\mathrm{e}", 10.0).unwrap();
+        assert!(bold_greek
+            .fragment
+            .contains("<tspan font-style=\"italic\" font-weight=\"bold\">σ</tspan>"));
+        assert!(bold_greek.fragment.contains("<tspan font-weight=\"bold\">1</tspan>"));
+        assert!(bold_greek.fragment.contains("← ℂ"));
+
+        let under = label(r"\underline{\mathrm{z}}_{\bm{0}}", 10.0).unwrap();
+        assert!(under.fragment.contains("<tspan text-decoration=\"underline\">z</tspan>"));
+
+        let norm_check = label(r"\|\mathbf{y}\| \le \mathrm{TOL}", 10.0).unwrap();
+        assert!(norm_check.fragment.contains("‖<tspan font-weight=\"bold\">y</tspan>‖ ≤ TOL"));
+
+        let trig = label(r"\tan\,\phi", 10.0).unwrap();
+        assert!(trig.fragment.contains("tan <tspan font-style=\"italic\">ϕ</tspan>"));
+
+        assert_eq!(label(r"\mathbb{a}", 10.0).err(), Some("unsupported blackboard-bold symbol"));
     }
 }

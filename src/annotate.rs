@@ -77,6 +77,38 @@ pub fn load_arrow(c: &mut Canvas, tip: Pt, dir: Pt, length: f64, stroke: &Stroke
     arrow_head(c, tip, unit, stroke);
 }
 
+/// Draws a connected open line through `pts` ending with an arrowhead at the final vertex.
+///
+/// The arrowhead points along the last non-zero segment of `pts`, with the shaft trimmed
+/// back to the base of the arrowhead so the filled triangle meets the line without poking
+/// past the tip. Fewer than two points, any non-finite coordinate, or a path whose points
+/// all coincide draws nothing.
+pub fn arrow_polyline(c: &mut Canvas, pts: &[Pt], stroke: &Stroke) {
+    if pts.len() < 2 || !pts.iter().all(|pt| point_finite(*pt)) {
+        return;
+    }
+    let tip = pts[pts.len() - 1];
+    let Some((anchor_idx, prev)) = pts[..pts.len() - 1].iter().enumerate().rev().find(|(_, pt)| **pt != tip) else {
+        return;
+    };
+    let delta = sub(tip, *prev);
+    let Some(unit) = unit_direction(delta) else {
+        return;
+    };
+    let last_len = norm(delta);
+    let base = add(tip, scale(unit, -ARROW_LENGTH_PX));
+    let mut shaft: Vec<Pt> = pts[..=anchor_idx].to_vec();
+    if last_len > ARROW_LENGTH_PX {
+        shaft.push(base);
+    }
+    if shaft.len() == 2 {
+        c.line(shaft[0], shaft[1], stroke);
+    } else if shaft.len() > 2 {
+        c.polyline(&shaft, stroke);
+    }
+    arrow_head(c, tip, unit, stroke);
+}
+
 /// Draws a horizontal dimension between `from_x` and `to_x` on the line `at_y`.
 ///
 /// The dimension line is at `at_y + offset`; `offset` is signed, so a positive value puts
@@ -584,5 +616,19 @@ mod tests {
         let svg = canvas.finish();
         assert!(!svg.contains("<text"));
         assert!(!lines(&svg).is_empty());
+    }
+
+    #[test]
+    fn arrow_polyline_stops_at_head_base_and_handles_bends() {
+        let mut canvas = Canvas::new(100.0, 100.0);
+        arrow_polyline(&mut canvas, &[[10.0, 10.0], [40.0, 10.0], [40.0, 50.0]], &Stroke::medium());
+        arrow_polyline(&mut canvas, &[[10.0, 80.0], [30.0, 80.0]], &Stroke::medium());
+        arrow_polyline(&mut canvas, &[[5.0, 5.0]], &Stroke::medium());
+        arrow_polyline(&mut canvas, &[[5.0, 5.0], [5.0, 5.0]], &Stroke::medium());
+        let svg = canvas.finish();
+        assert!(svg.contains("<polyline points=\"10,10 40,10 40,43\""));
+        assert!(has_segment(&lines(&svg), [10.0, 80.0, 23.0, 80.0]));
+        assert!(has_head_tip(&polygons(&svg), [40.0, 50.0]));
+        assert!(has_head_tip(&polygons(&svg), [30.0, 80.0]));
     }
 }

@@ -293,6 +293,37 @@ impl Canvas {
         self.push(element);
     }
 
+    /// Draws an axis-aligned rectangle with rounded corners of `radius` at `(x, y)`.
+    ///
+    /// The corner radius is clamped to half the shorter side. A zero radius emits a plain
+    /// rectangle without `rx`/`ry` attributes. The element is skipped if a coordinate,
+    /// dimension, radius, or stroke value is not finite, if `w`, `h`, or `radius` is
+    /// negative, or if a stroke length is negative.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_rect(&mut self, x: f64, y: f64, w: f64, h: f64, radius: f64, stroke: &Stroke, fill: Option<Color>) {
+        if !all_finite(&[x, y, w, h, radius]) || w < 0.0 || h < 0.0 || radius < 0.0 || !stroke_valid(stroke) {
+            return;
+        }
+        let r = radius.min(w * 0.5).min(h * 0.5);
+        if r == 0.0 {
+            self.rect(x, y, w, h, stroke, fill);
+            return;
+        }
+        let r_text = fmt_number(r);
+        let element = format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" ry=\"{}\"{}{} />",
+            fmt_number(x),
+            fmt_number(y),
+            fmt_number(w),
+            fmt_number(h),
+            r_text,
+            r_text,
+            stroke_attributes(stroke),
+            fill_attribute(fill)
+        );
+        self.push(element);
+    }
+
     /// Draws a circle centered at `c` with radius `r`.
     ///
     /// The element is skipped if the center, radius, or stroke is not finite, if the
@@ -734,6 +765,22 @@ mod tests {
             canvas.finish(),
             svg_with(&[
                 "<rect x=\"1\" y=\"2.5\" width=\"10\" height=\"20\" stroke=\"#000000\" stroke-width=\"0.93\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />"
+            ])
+        );
+    }
+
+    #[test]
+    fn rounded_rect_clamps_radius_and_skips_invalid_inputs() {
+        let mut canvas = Canvas::new(100.0, 50.0);
+        canvas.rounded_rect(2.0, 4.0, 20.0, 10.0, 8.0, &Stroke::medium(), Some(Color::WHITE));
+        canvas.rounded_rect(0.0, 0.0, 10.0, 10.0, 0.0, &Stroke::hairline(), None);
+        canvas.rounded_rect(0.0, 0.0, 10.0, 10.0, -1.0, &Stroke::hairline(), None);
+        canvas.rounded_rect(0.0, 0.0, 10.0, 10.0, f64::NAN, &Stroke::hairline(), None);
+        assert_eq!(
+            canvas.finish(),
+            svg_with(&[
+                "<rect x=\"2\" y=\"4\" width=\"20\" height=\"10\" rx=\"5\" ry=\"5\" stroke=\"#000000\" stroke-width=\"0.93\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"#ffffff\" />",
+                "<rect x=\"0\" y=\"0\" width=\"10\" height=\"10\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />",
             ])
         );
     }
