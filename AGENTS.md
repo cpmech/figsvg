@@ -1,9 +1,29 @@
-# AGENTS.md
+# Instructions for Agents
+
+This is a clean-room, open-source, pure-Rust, SVG generator. **No code is ported from anywhere and 
+non-MIT code is not even looked at, ever**.
 
 `figsvg` is a pure-Rust SVG canvas for technical diagrams: primitives, a frozen style table, plain
 text labels, a small LaTeX-subset math typesetter and annotation helpers (arrowheads, dimensions,
-supports, leaders). It has no plotting, no mesh, no HTML and no dependency. Output is deterministic:
+supports, leaders). It has no mesh, no HTML and no dependencies. Output is deterministic:
 the same input writes the same bytes.
+
+## Non-negotiables
+- **Independent.** this project is independent. Behavior is designed from public documentation.
+  Never copy another product's code, icons, artwork, help text, tooltips, templates or
+  materials. File formats come from public (or the authors) specifications.
+- **BSD-licensed code requires cpmech's authorization.** cpmech (Dorival Pedroso) must be contacted first
+  for authorization to take a peek at such codes.
+- **No commercial products.** Agents must not drive, script, automate or extract data from
+  commercial products.
+- **Never read, copy or link GPL/LGPL/AGPL code**.
+- **Never break wasm**: everything must build for `wasm32-unknown-unknown`
+
+## Never crash
+- **No panics in non-test code:** no `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!`,
+  `unimplemented!`; no `unsafe` (`unsafe_code = "forbid"`).
+- **Errors are `Result<T, E>`** through the crate's error type and `?`. An unfinished feature
+  returns an error ("not supported yet: …"); it never panics.
 
 ## Commands
 
@@ -51,4 +71,3 @@ the same input writes the same bytes.
 - `cargo package --list` shows the crate sources, README, license, and changelog; the style-sheet
   assets are development references and stay excluded. `cargo package` must build and verify the
   package.
-- Publishing is Dorival's step.
