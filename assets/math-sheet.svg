@@ -7,7 +7,7 @@
 <line x1="28" y1="88" x2="592" y2="88" stroke="#b5b5b5" stroke-width="0.53" stroke-linecap="round" stroke-linejoin="round" fill="none" />
 <text x="28" y="112" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\alpha \beta \gamma \kappa \pi \Omega</text>
 <g transform="translate(310 112)">
-<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">α</tspan> <tspan font-style="italic">β</tspan> <tspan font-style="italic">γ</tspan> <tspan font-style="italic">κ</tspan> <tspan font-style="italic">π</tspan> <tspan font-style="italic">Ω</tspan></text>
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">α</tspan> <tspan font-style="italic">β</tspan> <tspan font-style="italic">γ</tspan> <tspan font-style="italic">κ</tspan> <tspan font-style="italic">π</tspan> Ω</text>
 </g>
 <text x="505" y="112" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">Greek letters</text>
 <text x="28" y="150" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\pm \le \to \infty</text>

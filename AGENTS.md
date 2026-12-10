@@ -36,7 +36,7 @@ the same input writes the same bytes.
   `0bfca2967f65b8f58481ead742a7c784` unless a style constant changes on purpose, in which case update
   both the asset and this line.
 - Math sheet: `cargo run --example math_sheet` rewrites `assets/math-sheet.svg`; its md5 must stay
-  `7263fcfbdc1a7566ab3497217b1ac2ff` unless the math renderer or sheet changes on purpose, in which
+  `95f92ccc716c88e12b4c57dd741a032b` unless the math renderer or sheet changes on purpose, in which
   case update both the asset and this line.
 - Spelling: `zscripts/check-american-english.bash .` — American English everywhere (comments, docs,
   strings, Markdown, commit messages); a British form is a defect.

@@ -21,8 +21,10 @@
 //!   `\underline{...}` for underlined runs.
 //! - Any other character is literal text and is XML-escaped.
 //!
-//! Latin and Greek letters are italic; digits, operators, punctuation, and `\mathrm` or
-//! `\text` runs are upright. A barred run (a radicand or a `\dfrac` part) may not contain a
+//! Latin and lowercase Greek letters are italic; uppercase Greek letters, digits, operators,
+//! punctuation, and `\mathrm` or `\text` runs are upright. A space that terminates a Greek
+//! or ordinary symbol command before a letter or digit (such as `\Delta s`) is consumed rather
+//! than emitted as word spacing. A barred run (a radicand or a `\dfrac` part) may not contain a
 //! space, because librsvg stops an overline at the first space; scripts inside a barred
 //! run must be flat and are written with Unicode subscript and superscript characters,
 //! since a shifted `<tspan>` would break the bar.
@@ -291,7 +293,10 @@ impl<'a> Parser<'a> {
             );
             return Ok(());
         }
-        if let Some(ch) = lookup(name) {
+        if let Some((ch, gobble_space)) = lookup(name) {
+            if gobble_space {
+                self.skip_delimiter_spaces_before_alphanumeric();
+            }
             push_run(nodes, ch, style_for(ch, mode));
             return Ok(());
         }
@@ -397,50 +402,73 @@ impl<'a> Parser<'a> {
         self.pos += ch.len_utf8();
         Some(ch)
     }
+
+    /// Consumes ASCII spaces that terminate a symbol command immediately before a letter or digit.
+    fn skip_delimiter_spaces_before_alphanumeric(&mut self) {
+        let rest = &self.input[self.pos..];
+        let trimmed = rest.trim_start_matches(' ');
+        if trimmed.len() < rest.len() {
+            if let Some(next) = trimmed.chars().next() {
+                if next.is_ascii_alphanumeric() {
+                    self.pos += rest.len() - trimmed.len();
+                }
+            }
+        }
+    }
 }
 
-/// Matches a command name to its character, if it is a Greek letter or a symbol.
-fn lookup(name: &str) -> Option<char> {
-    Some(match name {
-        "alpha" => 'α',
-        "beta" => 'β',
-        "gamma" => 'γ',
-        "delta" => 'δ',
-        "epsilon" => 'ϵ',
-        "varepsilon" => 'ε',
-        "zeta" => 'ζ',
-        "eta" => 'η',
-        "theta" => 'θ',
-        "vartheta" => 'ϑ',
-        "iota" => 'ι',
-        "kappa" => 'κ',
-        "lambda" => 'λ',
-        "mu" => 'μ',
-        "nu" => 'ν',
-        "xi" => 'ξ',
-        "pi" => 'π',
-        "rho" => 'ρ',
-        "varrho" => 'ϱ',
-        "sigma" => 'σ',
-        "varsigma" => 'ς',
-        "tau" => 'τ',
-        "upsilon" => 'υ',
-        "phi" => 'ϕ',
-        "varphi" => 'φ',
-        "chi" => 'χ',
-        "psi" => 'ψ',
-        "omega" => 'ω',
-        "Gamma" => 'Γ',
-        "Delta" => 'Δ',
-        "Theta" => 'Θ',
-        "Lambda" => 'Λ',
-        "Xi" => 'Ξ',
-        "Pi" => 'Π',
-        "Sigma" => 'Σ',
-        "Upsilon" => 'Υ',
-        "Phi" => 'Φ',
-        "Psi" => 'Ψ',
-        "Omega" => 'Ω',
+/// Matches a command name to its character and whether it is an ordinary symbol rather than an operator.
+fn lookup(name: &str) -> Option<(char, bool)> {
+    let ordinary = match name {
+        "alpha" => Some('α'),
+        "beta" => Some('β'),
+        "gamma" => Some('γ'),
+        "delta" => Some('δ'),
+        "epsilon" => Some('ϵ'),
+        "varepsilon" => Some('ε'),
+        "zeta" => Some('ζ'),
+        "eta" => Some('η'),
+        "theta" => Some('θ'),
+        "vartheta" => Some('ϑ'),
+        "iota" => Some('ι'),
+        "kappa" => Some('κ'),
+        "lambda" => Some('λ'),
+        "mu" => Some('μ'),
+        "nu" => Some('ν'),
+        "xi" => Some('ξ'),
+        "pi" => Some('π'),
+        "rho" => Some('ρ'),
+        "varrho" => Some('ϱ'),
+        "sigma" => Some('σ'),
+        "varsigma" => Some('ς'),
+        "tau" => Some('τ'),
+        "upsilon" => Some('υ'),
+        "phi" => Some('ϕ'),
+        "varphi" => Some('φ'),
+        "chi" => Some('χ'),
+        "psi" => Some('ψ'),
+        "omega" => Some('ω'),
+        "Gamma" => Some('Γ'),
+        "Delta" => Some('Δ'),
+        "Theta" => Some('Θ'),
+        "Lambda" => Some('Λ'),
+        "Xi" => Some('Ξ'),
+        "Pi" => Some('Π'),
+        "Sigma" => Some('Σ'),
+        "Upsilon" => Some('Υ'),
+        "Phi" => Some('Φ'),
+        "Psi" => Some('Ψ'),
+        "Omega" => Some('Ω'),
+        "Vert" => Some('‖'),
+        "infty" => Some('∞'),
+        "partial" => Some('∂'),
+        "nabla" => Some('∇'),
+        _ => None,
+    };
+    if let Some(ch) = ordinary {
+        return Some((ch, true));
+    }
+    let operator = match name {
         "pm" => '±',
         "mp" => '∓',
         "cdot" => '⋅',
@@ -457,12 +485,9 @@ fn lookup(name: &str) -> Option<char> {
         "equiv" => '≡',
         "in" => '∈',
         "notin" => '∉',
-        "Vert" => '‖',
-        "infty" => '∞',
-        "partial" => '∂',
-        "nabla" => '∇',
         _ => return None,
-    })
+    };
+    Some((operator, false))
 }
 
 /// Maps an uppercase ASCII letter to its Unicode mathematical double-struck character.
@@ -483,15 +508,15 @@ fn double_struck(ch: char) -> Option<char> {
 /// Returns the style of a literal character.
 fn style_for(ch: char, mode: StyleMode) -> Style {
     Style {
-        italic: !mode.upright && is_letter(ch),
+        italic: !mode.upright && is_italic_letter(ch),
         bold: mode.bold,
         underline: mode.underline,
     }
 }
 
-/// Returns whether `ch` is a Latin or Greek letter.
-fn is_letter(ch: char) -> bool {
-    ch.is_ascii_alphabetic() || matches!(ch, '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}')
+/// Returns whether `ch` is typeset in italic by default (Latin and lowercase Greek letters).
+fn is_italic_letter(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || (matches!(ch, '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}') && !matches!(ch, '\u{0391}'..='\u{03A9}'))
 }
 
 /// Appends a character, merging it with the previous run when the style matches.
@@ -802,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn greek_letters_cover_the_alphabet_and_are_italic() {
+    fn greek_letters_cover_the_alphabet_with_italic_lowercase_and_upright_uppercase() {
         let lower = concat!(
             "\\alpha\\beta\\gamma\\delta\\epsilon\\varepsilon\\zeta\\eta\\theta\\vartheta",
             "\\iota\\kappa\\lambda\\mu\\nu\\xi\\pi\\rho\\varrho\\sigma\\varsigma\\tau",
@@ -815,7 +840,28 @@ mod tests {
             wrap("<tspan font-style=\"italic\">αβγδϵεζηθϑικλμνξπρϱσςτυϕφχψω</tspan>", "10")
         );
         let upper_fragment = label(upper, 10.0).unwrap().fragment;
-        assert_eq!(upper_fragment, wrap("<tspan font-style=\"italic\">ΓΔΘΛΞΠΣΥΦΨΩ</tspan>", "10"));
+        assert_eq!(upper_fragment, wrap("ΓΔΘΛΞΠΣΥΦΨΩ", "10"));
+    }
+
+    #[test]
+    fn symbol_command_delimiter_spaces_before_letters_are_consumed() {
+        let delta_s = label(r"\kappa\,\Delta s_{\mathrm{eff}}", 10.0).unwrap().fragment;
+        assert_eq!(
+            delta_s,
+            wrap(
+                "<tspan font-style=\"italic\">κ</tspan>\u{2009}Δ<tspan font-style=\"italic\">s</tspan><tspan dy=\"1.584\" font-size=\"0.72em\">eff</tspan>",
+                "10"
+            )
+        );
+
+        let op_space = label(r"h \ge h_{\min}", 10.0).unwrap().fragment;
+        assert_eq!(
+            op_space,
+            wrap(
+                "<tspan font-style=\"italic\">h</tspan> ≥ <tspan font-style=\"italic\">h</tspan><tspan dy=\"1.584\" font-size=\"0.72em\">min</tspan>",
+                "10"
+            )
+        );
     }
 
     #[test]

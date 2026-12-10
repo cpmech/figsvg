@@ -54,8 +54,8 @@ width, height above the baseline, and depth below it carried by a `Label`.
 `figsvg::math::label` (black ink) and `figsvg::math::label_color` (custom `Color`) typeset a small
 LaTeX subset into a `Label` made of one `<text>` element and nested `<tspan>`s. No font metrics are
 read and no external tool runs, so the reported width is zero; place the label with
-`Anchor::StartBaseline`. Latin and Greek letters are italic; digits, operators, punctuation, and
-`\mathrm` runs are upright.
+`Anchor::StartBaseline`. Latin and lowercase Greek letters are italic; uppercase Greek letters,
+digits, operators, punctuation, and `\mathrm` runs are upright.
 
 ```rust
 use figsvg::math;
