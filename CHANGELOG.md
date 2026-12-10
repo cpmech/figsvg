@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-10
+
+### Fixed
+
+- Uppercase Greek letters are typeset upright, like operators, instead of italic.
+- A space that terminates a Greek or ordinary symbol command before a letter or digit (as in
+  `\Delta s`) is consumed instead of emitted as word spacing.
+
+## [1.1.0] - 2026-12-08
+
+### Added
+
+- `Canvas::rounded_rect`, which falls back to `rect` when the radius is zero or exceeds half the
+  shorter side.
+- `annotate::arrow_polyline`, an arrowhead placed along the last non-coincident segment of a
+  polyline.
+- `math::label_aligned`, the LaTeX-subset typesetter with a caller-chosen `Anchor`.
+- `Color::lerp` and `Color::tint`, plus the `TERRACOTTA_TINT`, `STEEL_BLUE_TINT`, `PLUM_TINT` and
+  `GRAY_TINT` constants for shaded regions.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added
