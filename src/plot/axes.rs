@@ -2314,4 +2314,22 @@ mod tests {
         let eq_svg = eq.finish(400.0, 200.0);
         assert!(eq_svg.contains("<polyline "));
     }
+
+    #[test]
+    fn internal_axis_fraction_and_rect_helpers_handle_degenerate_cases() {
+        assert!(axis_fraction(1.0, 2.0, 1.0, Scale::Linear).is_none());
+        assert!(axis_fraction(1.0, -1.0, 10.0, Scale::Log10).is_none());
+        assert!(axis_fraction(f64::NAN, 0.0, 1.0, Scale::Linear).is_none());
+        assert!(axis_fraction(1e10, 10.0, 10.0, Scale::Log10).is_none());
+
+        let r = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(fit_equal_plot_rect(r, 1.0, 1.0, 0.0, 1.0), r);
+        assert_eq!(fit_equal_plot_rect(r, 0.0, 1.0, 2.0, 2.0), r);
+
+        let mut ax = Axes::default();
+        assert!(ax.resolve_plot_rect(Rect::new(0.0, 0.0, 2.0, 2.0)).is_none());
+        assert!(ax.resolve_plot_rect(Rect::new(0.0, 0.0, 10.0, 10.0)).is_none());
+        ax.hide_axes(true).equal_axes(true).xlim(0.0, 2.0).ylim(0.0, 1.0);
+        assert!(ax.resolve_plot_rect(Rect::new(0.0, 0.0, 120.0, 100.0)).is_some());
+    }
 }

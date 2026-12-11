@@ -333,5 +333,8 @@ mod tests {
         fig.axes(1, 1).plot(&[0.0, 1.0], &[0.0, 0.5]);
         let svg = fig.finish();
         assert_eq!(svg.matches("<clipPath ").count(), 3);
+        assert_eq!(panel_letter(26), "(aa)");
+        assert_eq!(panel_letter(27), "(ab)");
+        assert_eq!(panel_letter(52), "(ba)");
     }
 }

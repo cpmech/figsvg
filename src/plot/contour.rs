@@ -842,5 +842,23 @@ mod tests {
         assert!(clip_triangle_band(&flat, -0.5, 0.0, false).is_none());
         assert!(clip_triangle_band(&flat, 0.0, 0.5, false).is_some());
         assert!(clip_triangle_band(&flat, -0.5, 0.0, true).is_some());
+
+        // Exercise degenerate contour helpers directly.
+        let mut no_cb = ContourPlot::from_grid(&[], &[], &[]);
+        no_cb.colorbar(false).filled(false).fill_alpha(f64::NAN).selected_level(f64::NAN);
+        assert!(no_cb.xy_bounds().is_none());
+        assert_eq!(no_cb.colorbar_margin_px(), 0.0);
+        let mut canvas = Canvas::new(120.0, 120.0);
+        no_cb.render_colorbar(&mut canvas, Rect::new(10.0, 10.0, 80.0, 80.0));
+
+        let v = Vert { x: 1.0, y: 2.0, z: 3.0 };
+        assert_eq!(interp_vert(v, v, 0.0, 0.0).x, 1.0);
+        assert!(!extract_isoline_chains(&tri_cp.triangles(), 0.5, 0.0).is_empty());
+        assert!(polyline_midpoint(&[[0.0, 0.0]]).is_none());
+        assert!(polyline_midpoint(&[[1.0, 1.0], [1.0, 1.0]]).is_none());
+        assert!(!nice_levels(0.0, 3.0, 10).is_empty());
+        assert_eq!(format_level(125.0), "125");
+        assert_eq!(format_level(-250.0), "−250");
+        assert_eq!(format_level(0.0), "0");
     }
 }

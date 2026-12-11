@@ -424,5 +424,23 @@ mod tests {
         legend.pos(LegendPos::OutsideTop);
         let layout = legend.layout(&entries, 300.0);
         assert_eq!(layout.cols, 3);
+
+        // Exercise Legend::default, empty entries, zero width, invalid setters, and full Best scan.
+        let mut def = Legend::default();
+        def.font_size(0.0).font_size(f64::NAN).handle_len(2.0).title("T").title("");
+        assert_eq!(def.layout(&[], 200.0).cols, 1);
+        assert!(legend.layout(&entries, 0.0).cols >= 1);
+
+        let plot_rect = Rect::new(20.0, 20.0, 260.0, 180.0);
+        // Crowd all 4 corners + center-right so Best scans every candidate without early break.
+        let mut occupied = Vec::new();
+        for x in [30.0, 50.0, 250.0, 270.0] {
+            for y in [30.0, 50.0, 100.0, 110.0, 170.0, 190.0] {
+                occupied.push([x, y]);
+            }
+        }
+        let lay = def.layout(&entries, plot_rect.width);
+        let placed = def.place_rect(&lay, plot_rect, &occupied, 0.0);
+        assert!(placed.width > 0.0);
     }
 }

@@ -1693,5 +1693,80 @@ mod tests {
         assert!(narrow > 0.0 && wide > narrow * 2.0);
         let math_w = estimate_rich_width(r"$\sigma_{zz}$ (kPa)", 10.0);
         assert!(math_w > 20.0 && math_w < 90.0);
+
+        // Size guards, estimate_math_width (inline, stacked, err), estimate_rich_width (stacked, err).
+        assert_eq!(estimate_text_width("x", 0.0), 0.0);
+        assert_eq!(estimate_text_width("x", -1.0), 0.0);
+        assert_eq!(estimate_text_width("x", f64::NAN), 0.0);
+        assert_eq!(estimate_math_width("x", 0.0), 0.0);
+        assert!(estimate_math_width("x_1 + y", 10.0) > 0.0);
+        assert!(estimate_math_width(r"\dfrac{a+b}{c}", 10.0) > 0.0);
+        assert!(estimate_math_width(r"\unknown", 10.0) > 0.0);
+        assert_eq!(estimate_rich_width("$x$", 0.0), 0.0);
+        assert!(estimate_rich_width(r"$\dfrac{a+b}{c}$", 10.0) > 0.0);
+        assert!(estimate_rich_width(r"$\unknown$", 10.0) > 0.0);
+
+        // char_em_width specialized glyph classes.
+        let wide_chars = "x\u{0302}a\u{2009}b\u{2005}c\u{2003}d⋅°→←⇒⇐↔∞ιΓΩ₀₉⁰⁹";
+        assert!(estimate_text_width(wide_chars, 10.0) > 0.0);
+    }
+
+    #[test]
+    fn accents_symbols_scripts_barred_and_rich_text_edge_branches() {
+        // All AccentKind variants (Hat, Bar, Tilde, Dot) on short/tall/upright/nested bases and in sqrt.
+        let acc = label(
+            r"\bar{x}\bar{H}\tilde{x}\tilde{H}\dot{x}\dot{H}\hat{\mathrm{x}}\hat{\bar{H}}\hat{x_1}\hat{\sqrt{x}}\hat{x_1^2}\hat{\frac{a}{b}}",
+            10.0,
+        )
+        .unwrap();
+        assert!(acc.fragment.contains('ˉ'));
+        assert!(acc.fragment.contains("˜"));
+        assert!(acc.fragment.contains("˙"));
+
+        let barred_acc = label(r"\sqrt{\hat{x}\bar{1}\tilde{z}\dot{y}}", 10.0).unwrap();
+        assert!(barred_acc.fragment.contains("√"));
+        let barred_scripts = label(r"\sqrt{x_1^2}", 10.0).unwrap();
+        assert!(barred_scripts.fragment.contains("√"));
+        let barred_under = label(r"\sqrt{\underline{x}}", 10.0).unwrap();
+        assert!(barred_under.fragment.contains("underline overline"));
+        let dfrac_scripts = label(r"\dfrac{a}{x_1^2}", 10.0).unwrap();
+        assert!(dfrac_scripts.fragment.contains("overline"));
+
+        // Scripts ordering (^ before _, same-side _ _, trailing dx flush, pending_dx consumed by script and across space).
+        assert!(label("x^2_1", 10.0).is_ok());
+        assert!(label("x_1_2", 10.0).is_ok());
+        assert!(label(r"\hat{M}", 10.0).unwrap().fragment.contains("&#x200B;"));
+        assert!(label(r"\hat{M}_1", 10.0).is_ok());
+        assert!(label(r"\hat{M} \alpha", 10.0).is_ok());
+        assert!(label(r"x_{\mathrm{long}}^1 + y", 10.0).is_ok());
+        assert!(label(r"x_{\mathrm{long}}^1", 10.0).unwrap().fragment.contains("&#x200B;"));
+
+        // Spacing commands, upright operators, blackboard bold letters, and all lookup symbols.
+        let cmds = label(
+            r"a\;b\:c\quad\sin\cos\ln\log\exp\max\det\tr\mathbb{AHNPQRZ}\Vert\ell\circ\deg\angle\sum\int\rightarrow\Rightarrow\Leftarrow\leftrightarrow\equiv\in\notin\propto\sim\perp\parallel",
+            10.0,
+        )
+        .unwrap();
+        assert!(cmds.fragment.contains("sin"));
+        assert!(cmds.fragment.contains("ℝ"));
+        assert!(cmds.fragment.contains("⊥"));
+
+        // Error branches in \mathbb and contains_space inside barred runs.
+        assert!(label(r"\mathbb{R_1}", 10.0).is_err());
+        assert!(label(r"\mathbb{\sqrt{R}}", 10.0).is_err());
+        assert!(label(r"\sqrt{\hat{a b}}", 10.0).is_err());
+        assert!(label(r"\sqrt{x_{a b}^2}", 10.0).is_err());
+        assert!(label(r"\sqrt{x_1^{a b}}", 10.0).is_err());
+        assert!(label(r"\sqrt{\frac{a}{b c}}", 10.0).is_err());
+
+        // render_rich_text branches: Bottom anchor, standalone dfrac success & error fallthrough,
+        // mixed dfrac, inline render error, empty $$, unclosed $.
+        assert!(render_rich_text(r"$\sigma$", [10.0, 20.0], 10.0, Anchor::MiddleBottom, Color::BLACK).contains("σ"));
+        assert!(render_rich_text(r"$\dfrac{a}{b}$", [10.0, 20.0], 10.0, Anchor::MiddleBaseline, Color::BLACK).contains("overline"));
+        assert!(render_rich_text(r"$\dfrac{a}{x^q}$", [10.0, 20.0], 10.0, Anchor::StartBaseline, Color::BLACK).contains("<text "));
+        assert!(render_rich_text(r"v = $\dfrac{a}{b}$", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK).contains("v = "));
+        assert!(render_rich_text(r"$\sqrt{x^q}$", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK).contains("sqrt"));
+        assert!(render_rich_text("a$$b", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK).contains("ab"));
+        assert!(render_rich_text("price $50", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK).contains("$50"));
     }
 }

@@ -316,5 +316,22 @@ mod tests {
         let d = h.compute();
         let area: f64 = d.heights[0].iter().sum::<f64>();
         assert!((area - 1.0).abs() < 1e-12);
+
+        // Exercise guards, empty/duplicate edges, out-of-range filtering, zero-total density, and auto_bin_count branches.
+        let mut bad = Histogram::new(&[1.0, 2.0]);
+        bad.bin_edges(&[1.0]).range(5.0, 2.0).alpha(f64::NAN).line_width(-1.0);
+        assert!(bad.compute().edges.is_empty());
+
+        let mut filtered = Histogram::new(&[-5.0, f64::NAN, 1.0, 2.0, 10.0]);
+        filtered.range(0.0, 4.0).bins(4);
+        assert_eq!(filtered.compute().heights[0].iter().sum::<f64>(), 2.0);
+
+        let mut zero_dens = Histogram::new(&[10.0, 20.0]);
+        zero_dens.range(0.0, 5.0).density(true);
+        assert_eq!(zero_dens.compute().heights[0].iter().sum::<f64>(), 0.0);
+
+        // Auto bin count: n <= 2 returns 1 bin; constant data hits Sturges fallback.
+        assert_eq!(Histogram::new(&[1.0, 2.0]).compute().edges.len(), 2);
+        assert!(Histogram::new(&[5.0, 5.0, 5.0, 5.0, 5.0]).compute().edges.len() >= 2);
     }
 }

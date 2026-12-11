@@ -1001,5 +1001,7 @@ mod tests {
         let saved = std::fs::read_to_string(&path).expect("temp file must read");
         let _ = std::fs::remove_file(&path);
         assert_eq!(saved, canvas.finish());
+        assert_eq!(fmt_number(-0.0), "0");
+        assert_eq!(fmt_number(-0.0001), "0");
     }
 }

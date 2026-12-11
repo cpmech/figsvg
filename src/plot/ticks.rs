@@ -459,4 +459,134 @@ mod tests {
         assert_eq!(custom.major[0].label, "A");
         assert_eq!(custom.major[1].label, "B");
     }
+
+    #[test]
+    fn tick_edge_cases_and_fallbacks_are_covered() {
+        // Invalid ranges, invalid step, and zero count.
+        assert!(generate_ticks(5.0, 1.0, Scale::Linear, &TickSpec::Auto, 200.0, false).major.is_empty());
+        assert!(generate_ticks(f64::NAN, 1.0, Scale::Linear, &TickSpec::Auto, 200.0, false)
+            .major
+            .is_empty());
+        assert!(generate_ticks(
+            0.0,
+            10.0,
+            Scale::Linear,
+            &TickSpec::Step {
+                major: 0.0,
+                minor: None,
+                decimals: None
+            },
+            200.0,
+            false
+        )
+        .major
+        .is_empty());
+        assert!(generate_ticks(0.0, 10.0, Scale::Linear, &TickSpec::Count(0), 200.0, false)
+            .major
+            .is_empty());
+        assert!(!generate_ticks(1.0, 1e6, Scale::Log10, &TickSpec::Count(4), 200.0, false).major.is_empty());
+
+        // Nice step fractions (2.5 and 10.0), step > 500 fallback, and minor step overflow guard.
+        assert!(!generate_ticks(0.0, 12.0, Scale::Linear, &TickSpec::Count(5), 260.0, false)
+            .major
+            .is_empty());
+        assert!(!generate_ticks(0.0, 36.0, Scale::Linear, &TickSpec::Count(5), 260.0, false)
+            .major
+            .is_empty());
+        assert!(generate_ticks(
+            0.0,
+            1000.0,
+            Scale::Linear,
+            &TickSpec::Step {
+                major: 1.0,
+                minor: None,
+                decimals: None
+            },
+            260.0,
+            false
+        )
+        .major
+        .is_empty());
+        let no_minor = generate_ticks(
+            0.0,
+            100.0,
+            Scale::Linear,
+            &TickSpec::Step {
+                major: 10.0,
+                minor: Some(0.01),
+                decimals: None,
+            },
+            260.0,
+            false,
+        );
+        assert!(no_minor.minor.is_empty());
+
+        // Log edge cases: non-positive bounds, sub-decade promotion with high exponent, narrow sub-decade.
+        assert!(generate_ticks(-1.0, 10.0, Scale::Log10, &TickSpec::Auto, 200.0, false).major.is_empty());
+        let sub_hi = generate_ticks(1e4, 5e4, Scale::Log10, &TickSpec::Auto, 260.0, false);
+        assert!(sub_hi.major.iter().any(|t| t.label.contains("10^{4}")));
+        let sub_narrow = generate_ticks(2.5, 4.5, Scale::Log10, &TickSpec::Auto, 260.0, false);
+        assert!(sub_narrow.major.is_empty());
+
+        // Pi fallback (> 200 half-pi intervals), zero-only scientific check, small scientific range,
+        // fractional step decimals (2.5 and 0.25), and negative scientific labels.
+        assert!(!generate_ticks(
+            0.0,
+            1000.0,
+            Scale::Linear,
+            &TickSpec::MultipleOfPi { minor_subdivisions: None },
+            260.0,
+            false
+        )
+        .major
+        .is_empty());
+        assert_eq!(
+            generate_ticks(
+                -1.0,
+                1.0,
+                Scale::Linear,
+                &TickSpec::Step {
+                    major: 10.0,
+                    minor: None,
+                    decimals: None
+                },
+                200.0,
+                false
+            )
+            .major[0]
+                .label,
+            "0"
+        );
+        assert!(!generate_ticks(0.0, 1e-4, Scale::Linear, &TickSpec::Auto, 260.0, false).major.is_empty());
+        assert!(!generate_ticks(
+            0.0,
+            10.0,
+            Scale::Linear,
+            &TickSpec::Step {
+                major: 2.5,
+                minor: None,
+                decimals: None
+            },
+            260.0,
+            false
+        )
+        .major
+        .is_empty());
+        assert!(!generate_ticks(
+            0.0,
+            1.0,
+            Scale::Linear,
+            &TickSpec::Step {
+                major: 0.25,
+                minor: None,
+                decimals: None
+            },
+            260.0,
+            false
+        )
+        .major
+        .is_empty());
+        let neg_sci = generate_ticks(-2e6, 2e6, Scale::Linear, &TickSpec::Count(5), 260.0, false);
+        assert!(neg_sci.major.iter().any(|t| t.label.contains('−')));
+    }
 }

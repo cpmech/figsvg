@@ -192,5 +192,6 @@ mod tests {
         assert_eq!(format_slope(2.0), "2");
         assert_eq!(format_slope(1.5), "1.5");
         assert_eq!(format_slope(0.75), "0.75");
+        assert_eq!(format_slope(2.001), "2");
     }
 }
