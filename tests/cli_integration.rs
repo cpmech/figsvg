@@ -133,3 +133,61 @@ fn cli_reports_error_on_invalid_json() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("figsvg error:"));
 }
+
+#[test]
+fn cli_help_plot_flags_and_error_cases() {
+    // No args and --help both succeed and print usage.
+    let no_args = figsvg_bin().output().expect("run figsvg");
+    assert!(no_args.status.success());
+    assert!(String::from_utf8_lossy(&no_args.stdout).contains("USAGE:"));
+
+    let help = figsvg_bin().arg("--help").output().expect("run figsvg --help");
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("figsvg plot"));
+
+    // Unknown subcommand and missing files fail cleanly.
+    let bad_cmd = figsvg_bin().arg("nonexistent").output().expect("run bad cmd");
+    assert!(!bad_cmd.status.success());
+    assert!(String::from_utf8_lossy(&bad_cmd.stderr).contains("unknown subcommand"));
+
+    let missing_file = figsvg_bin().args(["render", "/no/such/file.json"]).output().expect("run missing");
+    assert!(!missing_file.status.success());
+    assert!(String::from_utf8_lossy(&missing_file.stderr).contains("cannot read"));
+
+    // Exercise additional `figsvg plot` flags (--title, --labels, --width, --height, --log-x, --log-y, --bg).
+    let dir = std::env::temp_dir().join(format!("figsvg_cli_flags_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let csv_path = dir.join("conv.csv");
+    std::fs::write(&csv_path, "h,err\n1.0,1.0\n0.5,0.25\n0.25,0.0625\n").expect("write csv");
+
+    let out = figsvg_bin()
+        .args([
+            "plot",
+            csv_path.to_str().expect("path"),
+            "--x",
+            "h",
+            "--y",
+            "err",
+            "--labels",
+            "$O(h^2)$",
+            "--width",
+            "400",
+            "--height",
+            "260",
+            "--title",
+            "Convergence",
+            "--log-x",
+            "--log-y",
+            "--bg",
+            "#ffffff",
+            "--legend",
+            "lower_right",
+        ])
+        .output()
+        .expect("run figsvg plot flags");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let svg = String::from_utf8(out.stdout).expect("utf8");
+    assert!(svg.starts_with("<svg ") && svg.contains("Convergence") && svg.contains("#ffffff"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
