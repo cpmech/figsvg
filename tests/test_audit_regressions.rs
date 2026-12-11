@@ -511,3 +511,94 @@ fn cli_help_flags_stdin_csv_and_validation_work() {
         assert!(!out.status.success(), "expected failure for {bad_args:?}");
     }
 }
+
+#[test]
+fn degenerate_shapes_contour_shared_levels_and_parser_branches() {
+    // Exercise DataShape builders, degenerate guards, equal-aspect circle, arrow, ellipse, mesh, and legend swatches.
+    let svg_shapes = assert_deterministic(|| {
+        let mut ax = Axes::new();
+        ax.equal_axes(true).xlim(0.0, 1.0).ylim(0.0, 1.0).legend(LegendPos::UpperRight);
+
+        let mut c = DataShape::circle([0.5, 0.5], 0.2);
+        c.stroke(Stroke::medium())
+            .dotted()
+            .fill(STEEL_BLUE)
+            .no_fill()
+            .label("circle")
+            .stop_clip(true);
+        ax.add_shape(c);
+
+        let mut e = DataShape::ellipse([0.5, 0.5], 0.3, 0.15);
+        e.dashed().fill_alpha(TERRACOTTA, 0.2).label("ellipse");
+        ax.add_shape(e);
+
+        let mut arr = DataShape::arrow([0.1, 0.1], [0.9, 0.9]);
+        arr.double_headed(true).color(STEEL_BLUE);
+        ax.add_shape(arr);
+
+        ax.add_shape(DataShape::mesh_2d(
+            &[[0.1, 0.1], [0.4, 0.1], [0.25, 0.4]],
+            &[&[0, 1, 2]],
+            MeshStyle::new(),
+        ));
+
+        // Degenerate shapes return cleanly without emitting NaN or panicking.
+        ax.add_shape(DataShape::circle([0.5, 0.5], -1.0));
+        ax.add_shape(DataShape::ellipse([0.5, 0.5], 0.0, 0.2));
+        ax.add_shape(DataShape::arc([0.5, 0.5], -1.0, 0.0, 90.0));
+        ax.add_shape(DataShape::arc([0.5, 0.5], 0.2, 45.0, 45.0));
+        ax.add_shape(DataShape::grid_2d(1.0, 1.0, 0.0, 1.0, 2, 2));
+        render_ax(&ax, 300.0, 300.0)
+    });
+    assert!(svg_shapes.contains("<circle "));
+    assert!(svg_shapes.contains("<ellipse "));
+
+    // Shared colorbar across all four sides, explicit primary levels, and scientific rollover.
+    let xs = [0.0, 1.0, 2.0];
+    let ys = [0.0, 1.0, 2.0];
+    let zs = [0.0, 5.0, 9.999, 2.0, 5.0, 8.0, 0.0, 4.0, 9.999];
+    for pos in [ColorbarPos::Left, ColorbarPos::Top, ColorbarPos::Bottom] {
+        let svg_cb = assert_deterministic(|| {
+            let mut fig = Figure::new(420.0, 300.0);
+            fig.grid(1, 2).shared_colorbar(pos);
+            fig.axes(0, 0)
+                .contour(&xs, &ys, &zs)
+                .levels(&[0.0, 5.0, 9.999])
+                .colorbar(true)
+                .colorbar_scientific(true)
+                .colorbar_decimals(1)
+                .colorbar_label("$z$");
+            fig.axes(0, 1).contour(&xs, &ys, &zs).colorbar(true);
+            fig.finish()
+        });
+        assert!(svg_cb.contains("<svg "));
+    }
+
+    // Shared colorbar fallback when all contour fields are flat (no valid span).
+    let flat = [1.0; 9];
+    let svg_flat = assert_deterministic(|| {
+        let mut fig = Figure::new(360.0, 220.0);
+        fig.grid(1, 2).shared_colorbar(ColorbarPos::Right);
+        fig.axes(0, 0).contour(&xs, &ys, &flat).colorbar(true);
+        fig.axes(0, 1).contour(&xs, &ys, &flat).colorbar(true);
+        fig.finish()
+    });
+    assert!(svg_flat.contains("<svg "));
+
+    // Additional RFC 8259 JSON number/string cases and RFC 4180 tab-delimited CSV.
+    let ok_nums = r#"{
+        "width": 3.2e+2,
+        "height": 2200e-1,
+        "panels": [{"row": 0, "col": 0, "row_span": 2, "col_span": 1, "series": [{"type": "line", "x": [-0, 1.5], "y": [0, 2]}]}]
+    }"#;
+    assert_valid_svg(&render_json(ok_nums).expect("valid exponents and -0"));
+    assert!(render_json(r#"{"width": -}"#).is_err());
+
+    let tsv = "a\tb\n1.0\t2.0\n3.0\t4.0\n";
+    let t_tsv = parse_csv(tsv).expect("tab delimited csv");
+    assert_eq!(t_tsv.column("b").expect("col b"), vec![2.0, 4.0]);
+
+    let single_col = "x\n1.0\n2.0\n";
+    let t_one = parse_csv(single_col).expect("single column csv");
+    assert_eq!(t_one.column("x").expect("col x"), vec![1.0, 2.0]);
+}
