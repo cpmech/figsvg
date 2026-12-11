@@ -113,8 +113,9 @@ pub fn label_aligned(expr: &str, size_px: f64, anchor: Anchor, color: Color) -> 
     );
     match parsed {
         Expr::Inline(nodes) => {
-            let mut current_y = 0.0;
-            render(&nodes, size_px, 0.0, &mut current_y, &mut fragment)?;
+            let mut cursor = Cursor::default();
+            render(&nodes, size_px, 0.0, &mut cursor, &mut fragment)?;
+            flush_trailing_dx(&mut cursor, &mut fragment);
         }
         Expr::Stacked { numerator, denominator } => {
             render_fraction_part(&numerator, 0.0, NUMERATOR_DY * size_px, false, size_px, &mut fragment)?;
@@ -274,9 +275,11 @@ pub(crate) fn render_rich_text(text: &str, at: Pt, size_px: f64, anchor: Anchor,
     }
 
     let mut body = String::new();
-    let mut current_y = 0.0;
-    if render(&nodes, size_px, 0.0, &mut current_y, &mut body).is_err() {
+    let mut cursor = Cursor::default();
+    if render(&nodes, size_px, 0.0, &mut cursor, &mut body).is_err() {
         body = escape(text);
+    } else {
+        flush_trailing_dx(&mut cursor, &mut body);
     }
     format!(
         "<text x=\"{}\" y=\"{}\" font-family=\"Libertinus Serif\" font-size=\"{}\" fill=\"{}\" text-anchor=\"{}\" dominant-baseline=\"auto\">{}</text>",
@@ -347,6 +350,12 @@ fn estimate_nodes_em(nodes: &[Node]) -> f64 {
             }
             Node::Script { body, .. } => {
                 width += estimate_nodes_em(body) * SCRIPT_SCALE;
+            }
+            Node::Scripts { sub, sup } => {
+                width += estimate_nodes_em(sub).max(estimate_nodes_em(sup)) * SCRIPT_SCALE;
+            }
+            Node::Accent { body, .. } => {
+                width += estimate_nodes_em(body);
             }
             Node::Sqrt(body) => {
                 width += 0.56 + estimate_nodes_em(body);
@@ -426,12 +435,52 @@ enum Expr {
     Stacked { numerator: Vec<Node>, denominator: Vec<Node> },
 }
 
+/// Accent mark rendered centered above a base expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccentKind {
+    Hat,
+    Bar,
+    Tilde,
+    Dot,
+}
+
+impl AccentKind {
+    fn glyph(self) -> char {
+        match self {
+            Self::Hat => 'ˆ',
+            Self::Bar => 'ˉ',
+            Self::Tilde => '˜',
+            Self::Dot => '˙',
+        }
+    }
+
+    fn em_width(self) -> f64 {
+        match self {
+            Self::Dot => 0.36,
+            Self::Hat | Self::Bar | Self::Tilde => 0.46,
+        }
+    }
+
+    fn combining(self) -> char {
+        match self {
+            Self::Hat => '\u{0302}',
+            Self::Bar => '\u{0304}',
+            Self::Tilde => '\u{0303}',
+            Self::Dot => '\u{0307}',
+        }
+    }
+}
+
 /// One inline element of an expression.
 enum Node {
     /// Literal text with a fixed style.
     Run(String, Style),
-    /// A subscript or superscript.
+    /// A single subscript or superscript.
     Script { superscript: bool, body: Vec<Node> },
+    /// A stacked subscript and superscript attached to the same base.
+    Scripts { sub: Vec<Node>, sup: Vec<Node> },
+    /// An accented base expression (`\hat`, `\bar`, `\tilde`, `\dot`).
+    Accent { kind: AccentKind, body: Vec<Node> },
     /// A radical with its radicand.
     Sqrt(Vec<Node>),
     /// An inline fraction.
@@ -479,6 +528,19 @@ impl<'a> Parser<'a> {
                 '_' | '^' => {
                     let superscript = ch == '^';
                     let body = self.parse_script_argument(mode)?;
+                    if let Some(Node::Script { superscript: prev_sup, .. }) = nodes.last() {
+                        if *prev_sup != superscript {
+                            if let Some(Node::Script {
+                                superscript: prev_sup,
+                                body: prev_body,
+                            }) = nodes.pop()
+                            {
+                                let (sub, sup) = if prev_sup { (body, prev_body) } else { (prev_body, body) };
+                                nodes.push(Node::Scripts { sub, sup });
+                                continue;
+                            }
+                        }
+                    }
                     nodes.push(Node::Script { superscript, body });
                 }
                 '{' => {
@@ -595,17 +657,14 @@ impl<'a> Parser<'a> {
                 },
             ),
             "hat" | "bar" | "tilde" | "dot" => {
-                let mark = match name {
-                    "hat" => '\u{0302}',
-                    "bar" => '\u{0304}',
-                    "tilde" => '\u{0303}',
-                    _ => '\u{0307}',
+                let kind = match name {
+                    "hat" => AccentKind::Hat,
+                    "bar" => AccentKind::Bar,
+                    "tilde" => AccentKind::Tilde,
+                    _ => AccentKind::Dot,
                 };
-                let mut body = self.parse_argument(mode)?;
-                if let Some(Node::Run(text, _)) = body.last_mut() {
-                    text.push(mark);
-                }
-                nodes.extend(body);
+                let body = self.parse_argument(mode)?;
+                nodes.push(Node::Accent { kind, body });
             }
             "sqrt" => {
                 let body = self.parse_argument(mode)?;
@@ -836,9 +895,66 @@ fn reject_space(nodes: &[Node]) -> Result<(), StrError> {
 fn contains_space(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Run(text, _) => text.chars().any(char::is_whitespace),
-        Node::Script { body, .. } => contains_space(body),
-        Node::Sqrt(body) => contains_space(body),
+        Node::Script { body, .. } | Node::Accent { body, .. } | Node::Sqrt(body) => contains_space(body),
+        Node::Scripts { sub, sup } => contains_space(sub) || contains_space(sup),
         Node::Frac { numerator, denominator } => contains_space(numerator) || contains_space(denominator),
+    })
+}
+
+/// Active SVG baseline and deferred horizontal offset tracked across inline math nodes.
+#[derive(Default)]
+struct Cursor {
+    y: f64,
+    pending_dx: f64,
+}
+
+impl Cursor {
+    fn take_dx(&mut self) -> Option<String> {
+        let dx = self.pending_dx;
+        self.pending_dx = 0.0;
+        let text = fmt_number(dx);
+        if text == "0" {
+            None
+        } else {
+            Some(text)
+        }
+    }
+}
+
+/// Emits a zero-width advance at the end of a `<text>` when a trailing horizontal offset remains.
+fn flush_trailing_dx(cursor: &mut Cursor, out: &mut String) {
+    if cursor.pending_dx.abs() > 0.25 {
+        if let Some(dx_text) = cursor.take_dx() {
+            out.push_str(&format!("<tspan dx=\"{dx_text}\">&#x200B;</tspan>"));
+        }
+    } else {
+        cursor.pending_dx = 0.0;
+    }
+}
+
+/// Returns whether any glyph in `nodes` rises above x-height (uppercase, digits, or tall ascenders).
+fn nodes_are_tall(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Run(text, _) => text.chars().any(|ch| {
+            ch.is_uppercase()
+                || ch.is_ascii_digit()
+                || matches!(
+                    ch,
+                    'b' | 'd' | 'f' | 'h' | 'i' | 'j' | 'k' | 'l' | 't' | 'β' | 'δ' | 'ζ' | 'θ' | 'ϑ' | 'λ' | 'ξ' | 'ϕ' | 'φ' | 'ψ' | 'ℓ'
+                )
+        }),
+        Node::Accent { body, .. } | Node::Script { body, .. } | Node::Sqrt(body) => nodes_are_tall(body),
+        Node::Scripts { sub, sup } => nodes_are_tall(sub) || nodes_are_tall(sup),
+        Node::Frac { numerator, denominator } => nodes_are_tall(numerator) || nodes_are_tall(denominator),
+    })
+}
+
+/// Returns whether the primary run of `nodes` is italic (for slight rightward accent optical lean).
+fn nodes_are_italic(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Run(_, style) => style.italic,
+        Node::Accent { body, .. } => nodes_are_italic(body),
+        _ => false,
     })
 }
 
@@ -853,23 +969,133 @@ fn snap_delta(target_y: f64, current_y: f64) -> Option<(String, f64)> {
     }
 }
 
-/// Writes the inline nodes of an expression while tracking the active SVG `y` baseline in pixels.
-fn render(nodes: &[Node], font_size_px: f64, baseline_y: f64, current_y: &mut f64, out: &mut String) -> Result<(), StrError> {
+/// Writes the inline nodes of an expression while tracking the active SVG `y` baseline and `dx` in pixels.
+fn render(nodes: &[Node], font_size_px: f64, baseline_y: f64, cursor: &mut Cursor, out: &mut String) -> Result<(), StrError> {
     for node in nodes {
         match node {
-            Node::Run(text, style) => render_positioned_run(text, *style, baseline_y, current_y, out),
+            Node::Run(text, style) => render_positioned_run(text, *style, baseline_y, cursor, out),
             Node::Script { superscript, body } => {
                 let script_size = font_size_px * SCRIPT_SCALE;
                 let shift = if *superscript { SUPERSCRIPT_DY } else { SUBSCRIPT_DY };
                 let script_baseline = baseline_y + shift * script_size;
-                if let Some((dy_text, applied)) = snap_delta(script_baseline, *current_y) {
-                    out.push_str(&format!("<tspan dy=\"{dy_text}\" font-size=\"{}em\">", fmt_number(SCRIPT_SCALE)));
-                    *current_y += applied;
-                } else {
-                    out.push_str(&format!("<tspan font-size=\"{}em\">", fmt_number(SCRIPT_SCALE)));
+                let dx_text = cursor.take_dx();
+                out.push_str("<tspan");
+                if let Some(dx) = dx_text {
+                    out.push_str(" dx=\"");
+                    out.push_str(&dx);
+                    out.push('"');
                 }
-                render(body, script_size, script_baseline, current_y, out)?;
+                if let Some((dy_text, applied)) = snap_delta(script_baseline, cursor.y) {
+                    out.push_str(" dy=\"");
+                    out.push_str(&dy_text);
+                    out.push('"');
+                    cursor.y += applied;
+                }
+                out.push_str(&format!(" font-size=\"{}em\">", fmt_number(SCRIPT_SCALE)));
+                render(body, script_size, script_baseline, cursor, out)?;
                 out.push_str("</tspan>");
+            }
+            Node::Scripts { sub, sup } => {
+                let script_size = font_size_px * SCRIPT_SCALE;
+                let sub_baseline = baseline_y + 0.28 * script_size;
+                let sup_baseline = baseline_y - 0.52 * script_size;
+                let w_sub = estimate_nodes_em(sub) * 1.08 * script_size;
+                let w_sup = estimate_nodes_em(sup) * 1.08 * script_size;
+
+                // Subscript first (consuming any pending dx from an accented base).
+                let dx_sub = cursor.take_dx();
+                out.push_str("<tspan");
+                if let Some(dx) = dx_sub {
+                    out.push_str(" dx=\"");
+                    out.push_str(&dx);
+                    out.push('"');
+                }
+                if let Some((dy_text, applied)) = snap_delta(sub_baseline, cursor.y) {
+                    out.push_str(" dy=\"");
+                    out.push_str(&dy_text);
+                    out.push('"');
+                    cursor.y += applied;
+                }
+                out.push_str(&format!(" font-size=\"{}em\">", fmt_number(SCRIPT_SCALE)));
+                render(sub, script_size, sub_baseline, cursor, out)?;
+                out.push_str("</tspan>");
+
+                // Step horizontally back by `-w_sub` so the superscript sits directly above the subscript.
+                let back_dx = cursor.pending_dx - w_sub;
+                cursor.pending_dx = 0.0;
+                out.push_str("<tspan");
+                let back_text = fmt_number(back_dx);
+                if back_text != "0" {
+                    out.push_str(" dx=\"");
+                    out.push_str(&back_text);
+                    out.push('"');
+                }
+                if let Some((dy_text, applied)) = snap_delta(sup_baseline, cursor.y) {
+                    out.push_str(" dy=\"");
+                    out.push_str(&dy_text);
+                    out.push('"');
+                    cursor.y += applied;
+                }
+                out.push_str(&format!(" font-size=\"{}em\">", fmt_number(SCRIPT_SCALE)));
+                render(sup, script_size, sup_baseline, cursor, out)?;
+                out.push_str("</tspan>");
+
+                // Advance past the wider of sub/sup for whatever follows.
+                cursor.pending_dx += (w_sub - w_sup).max(0.0);
+            }
+            Node::Accent { kind, body } => {
+                // Draw the base expression first.
+                render(body, font_size_px, baseline_y, cursor, out)?;
+                let w_base = estimate_nodes_em(body) * 1.08 * font_size_px;
+                let w_acc = kind.em_width() * font_size_px;
+                let tall = nodes_are_tall(body);
+                let lean = if nodes_are_italic(body) { 0.02 * font_size_px } else { 0.0 };
+                let dx_back = cursor.pending_dx - (w_base + w_acc) * 0.5 + lean;
+                cursor.pending_dx = 0.0;
+                let dy_up = match kind {
+                    AccentKind::Hat | AccentKind::Tilde => {
+                        if tall {
+                            -0.22
+                        } else {
+                            -0.04
+                        }
+                    }
+                    AccentKind::Bar => {
+                        if tall {
+                            -0.24
+                        } else {
+                            -0.07
+                        }
+                    }
+                    AccentKind::Dot => {
+                        if tall {
+                            -0.22
+                        } else {
+                            -0.06
+                        }
+                    }
+                } * font_size_px;
+                let acc_y = baseline_y + dy_up;
+
+                out.push_str("<tspan");
+                let dx_text = fmt_number(dx_back);
+                if dx_text != "0" {
+                    out.push_str(" dx=\"");
+                    out.push_str(&dx_text);
+                    out.push('"');
+                }
+                if let Some((dy_text, applied)) = snap_delta(acc_y, cursor.y) {
+                    out.push_str(" dy=\"");
+                    out.push_str(&dy_text);
+                    out.push('"');
+                    cursor.y += applied;
+                }
+                out.push_str(" font-style=\"normal\">");
+                out.push(kind.glyph());
+                out.push_str("</tspan>");
+
+                // Restore horizontal pen to the right edge of the base glyph.
+                cursor.pending_dx = (w_base - w_acc) * 0.5 - lean;
             }
             Node::Sqrt(body) => {
                 let upright = Style {
@@ -877,30 +1103,32 @@ fn render(nodes: &[Node], font_size_px: f64, baseline_y: f64, current_y: &mut f6
                     bold: false,
                     underline: false,
                 };
-                render_positioned_run("√", upright, baseline_y, current_y, out);
+                render_positioned_run("√", upright, baseline_y, cursor, out);
                 render_barred(body, out)?;
             }
             Node::Frac { numerator, denominator } => {
-                render(numerator, font_size_px, baseline_y, current_y, out)?;
+                render(numerator, font_size_px, baseline_y, cursor, out)?;
                 let upright = Style {
                     italic: false,
                     bold: false,
                     underline: false,
                 };
-                render_positioned_run("/", upright, baseline_y, current_y, out);
-                render(denominator, font_size_px, baseline_y, current_y, out)?;
+                render_positioned_run("/", upright, baseline_y, cursor, out);
+                render(denominator, font_size_px, baseline_y, cursor, out)?;
             }
         }
     }
     Ok(())
 }
 
-/// Writes a non-barred run at `baseline_y`, keeping whitespace outside any `dy`-shifted `<tspan>`.
-fn render_positioned_run(text: &str, style: Style, baseline_y: f64, current_y: &mut f64, out: &mut String) {
-    let Some((dy_text, applied)) = snap_delta(baseline_y, *current_y) else {
-        render_run(text, style, false, None, out);
+/// Writes a non-barred run at `baseline_y`, keeping whitespace outside any `dx`/`dy`-shifted `<tspan>`.
+fn render_positioned_run(text: &str, style: Style, baseline_y: f64, cursor: &mut Cursor, out: &mut String) {
+    let dx_text = cursor.take_dx();
+    let dy_opt = snap_delta(baseline_y, cursor.y);
+    if dy_opt.is_none() && dx_text.is_none() {
+        render_run(text, style, false, None, None, out);
         return;
-    };
+    }
     let trimmed_start = text.trim_start_matches(char::is_whitespace);
     let leading_len = text.len() - trimmed_start.len();
     if leading_len > 0 {
@@ -909,11 +1137,17 @@ fn render_positioned_run(text: &str, style: Style, baseline_y: f64, current_y: &
     if !trimmed_start.is_empty() {
         let core = trimmed_start.trim_end_matches(char::is_whitespace);
         let trailing = &trimmed_start[core.len()..];
-        render_run(core, style, false, Some(&dy_text), out);
+        let dy_ref = dy_opt.as_ref().map(|(s, _)| s.as_str());
+        render_run(core, style, false, dx_text.as_deref(), dy_ref, out);
         if !trailing.is_empty() {
             out.push_str(&escape(trailing));
         }
-        *current_y += applied;
+        if let Some((_, applied)) = dy_opt {
+            cursor.y += applied;
+        }
+    } else if let Some(dx) = dx_text {
+        // Re-queue `dx` for the next visible glyph if this run was whitespace-only.
+        cursor.pending_dx = dx.parse::<f64>().unwrap_or(0.0);
     }
 }
 
@@ -926,18 +1160,38 @@ fn render_barred(nodes: &[Node], out: &mut String) -> Result<(), StrError> {
     };
     for node in nodes {
         match node {
-            Node::Run(text, style) => render_run(text, *style, true, None, out),
+            Node::Run(text, style) => render_run(text, *style, true, None, None, out),
             Node::Script { superscript, body } => {
                 let text = unicode_script_run(body, *superscript)?;
-                render_run(&text, plain, true, None, out);
+                render_run(&text, plain, true, None, None, out);
+            }
+            Node::Scripts { sub, sup } => {
+                let sub_text = unicode_script_run(sub, false)?;
+                let sup_text = unicode_script_run(sup, true)?;
+                render_run(&format!("{sub_text}{sup_text}"), plain, true, None, None, out);
+            }
+            Node::Accent { kind, body } => {
+                let mut combined = String::new();
+                for subnode in body {
+                    if let Node::Run(text, _) = subnode {
+                        combined.push_str(text);
+                    }
+                }
+                combined.push(kind.combining());
+                let style = if nodes_are_italic(body) {
+                    Style { italic: true, ..plain }
+                } else {
+                    plain
+                };
+                render_run(&combined, style, true, None, None, out);
             }
             Node::Sqrt(body) => {
-                render_run("√", plain, true, None, out);
+                render_run("√", plain, true, None, None, out);
                 render_barred(body, out)?;
             }
             Node::Frac { numerator, denominator } => {
                 render_barred(numerator, out)?;
-                render_run("/", plain, true, None, out);
+                render_run("/", plain, true, None, None, out);
                 render_barred(denominator, out)?;
             }
         }
@@ -954,17 +1208,26 @@ fn render_fraction_part(nodes: &[Node], x_px: f64, y_px: f64, barred: bool, size
     if barred {
         render_barred(nodes, out)?;
     } else {
-        let mut current_y = part_baseline;
-        render(nodes, size_px, part_baseline, &mut current_y, out)?;
+        let mut cursor = Cursor {
+            y: part_baseline,
+            pending_dx: 0.0,
+        };
+        render(nodes, size_px, part_baseline, &mut cursor, out)?;
+        flush_trailing_dx(&mut cursor, out);
     }
     out.push_str("</tspan>");
     Ok(())
 }
 
 /// Writes one leaf run, wrapped in `<tspan>` when styled, underlined, overlined, or shifted.
-fn render_run(text: &str, style: Style, overline: bool, dy: Option<&str>, out: &mut String) {
-    if style.italic || style.bold || style.underline || overline || dy.is_some() {
+fn render_run(text: &str, style: Style, overline: bool, dx: Option<&str>, dy: Option<&str>, out: &mut String) {
+    if style.italic || style.bold || style.underline || overline || dx.is_some() || dy.is_some() {
         out.push_str("<tspan");
+        if let Some(dx_text) = dx {
+            out.push_str(" dx=\"");
+            out.push_str(dx_text);
+            out.push('"');
+        }
         if let Some(dy_text) = dy {
             out.push_str(" dy=\"");
             out.push_str(dy_text);
@@ -1205,7 +1468,7 @@ mod tests {
         assert_eq!(
             fragment,
             wrap(
-                "<tspan font-style=\"italic\">x</tspan><tspan dy=\"1.584\" font-size=\"0.72em\">1</tspan><tspan dy=\"-4.32\" font-size=\"0.72em\">2</tspan> <tspan dy=\"2.736\">+</tspan> <tspan font-style=\"italic\">α</tspan>",
+                "<tspan font-style=\"italic\">x</tspan><tspan dy=\"2.016\" font-size=\"0.72em\">1</tspan><tspan dx=\"-3.732\" dy=\"-5.76\" font-size=\"0.72em\">2</tspan> <tspan dy=\"3.744\">+</tspan> <tspan font-style=\"italic\">α</tspan>",
                 "10"
             )
         );
@@ -1226,7 +1489,7 @@ mod tests {
         assert_eq!(
             cmd_script,
             wrap(
-                "<tspan font-style=\"italic\">x</tspan><tspan dy=\"1.584\" font-size=\"0.72em\"><tspan font-style=\"italic\">α</tspan></tspan><tspan dy=\"-4.32\" font-size=\"0.72em\"><tspan font-style=\"italic\">β</tspan></tspan>",
+                "<tspan font-style=\"italic\">x</tspan><tspan dy=\"2.016\" font-size=\"0.72em\"><tspan font-style=\"italic\">α</tspan></tspan><tspan dx=\"-4.199\" dy=\"-5.76\" font-size=\"0.72em\"><tspan font-style=\"italic\">β</tspan></tspan>",
                 "10"
             )
         );
@@ -1394,8 +1657,17 @@ mod tests {
         let trig = label(r"\tan\,\phi", 10.0).unwrap();
         assert!(trig.fragment.contains("tan <tspan font-style=\"italic\">ϕ</tspan>"));
 
-        let hat = label(r"\hat{\sigma}_1", 10.0).unwrap();
-        assert!(hat.fragment.contains("σ\u{0302}"));
+        let hat = label(r"\hat{\sigma}_1^\star", 10.0).unwrap();
+        assert!(hat.fragment.contains("<tspan font-style=\"italic\">σ</tspan><tspan dx=\"-"));
+        assert!(hat.fragment.contains("font-style=\"normal\">ˆ</tspan>"));
+        assert!(hat.fragment.contains("⋆</tspan>"));
+
+        let hat_beta = label(r"\hat{\beta} = 20", 10.0).unwrap();
+        assert!(hat_beta.fragment.contains("dy=\"-2.2\" font-style=\"normal\">ˆ</tspan> <tspan dx=\""));
+
+        let stacked = label(r"\mathbf{C}_{\mathrm{ep}}^{\mathrm{alg}}", 10.0).unwrap();
+        assert!(stacked.fragment.contains("ep</tspan><tspan dx=\"-"));
+        assert!(stacked.fragment.contains("alg</tspan>"));
 
         assert_eq!(label(r"\mathbb{a}", 10.0).err(), Some("unsupported blackboard-bold symbol"));
     }

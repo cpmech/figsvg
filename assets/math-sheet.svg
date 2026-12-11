@@ -27,7 +27,7 @@
 <text x="505" y="226" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">upright run</text>
 <text x="28" y="264" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">x_1^2 + \alpha</text>
 <g transform="translate(310 264)">
-<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">x</tspan><tspan dy="2.693" font-size="0.72em">1</tspan><tspan dy="-7.344" font-size="0.72em">2</tspan> <tspan dy="4.651">+</tspan> <tspan font-style="italic">α</tspan></text>
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">x</tspan><tspan dy="3.427" font-size="0.72em">1</tspan><tspan dx="-6.345" dy="-9.792" font-size="0.72em">2</tspan> <tspan dy="6.365">+</tspan> <tspan font-style="italic">α</tspan></text>
 </g>
 <text x="505" y="264" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">scripts + baseline</text>
 <text x="28" y="302" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\sigma_t = -\eta_{cs} \sigma_s</text>

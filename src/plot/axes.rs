@@ -1298,7 +1298,7 @@ impl Axes {
     }
 
     fn compute_margins(&self, xticks: &TickSet, yticks: &TickSet, entries: &[LegendEntry], rect: Rect) -> Margins {
-        let outer = 6.0;
+        let outer = 4.5;
         let tick_gap = if self.inward_ticks { 3.5 } else { MAJOR_TICK_PX + 3.0 };
         let title_space = if self.title.is_empty() { 0.0 } else { self.title_font_size * 1.45 + 4.0 };
 
