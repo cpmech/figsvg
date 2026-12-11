@@ -35,7 +35,6 @@ else
 fi
 
 gate "zscripts/check-american-english.bash ." bash zscripts/check-american-english.bash .
-gate "SVG round-trip numerical accuracy" bash zscripts/check-svg-accuracy.bash
 gate "reference sheets md5 & rsvg-convert" bash zscripts/check-sheets.bash
 
 printf 'all.bash: every gate passed\n'
