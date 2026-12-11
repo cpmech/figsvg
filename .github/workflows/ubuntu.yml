@@ -32,8 +32,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends librsvg2-bin
       - name: Verify reference sheet MD5s and rsvg-convert rasterization
         run: bash zscripts/check-sheets.bash --require-rsvg
-      - name: Verify composite rsvg-convert smoke and geometry invariants
-        run: cargo test --test test_edge_cases --test test_geometry_invariants
+      - name: Verify composite rsvg-convert smoke, geometry invariants, and SVG round-trip accuracy
+        run: cargo test --test test_edge_cases --test test_geometry_invariants --test test_svg_roundtrip_accuracy -- --nocapture
   coverage:
     runs-on: ubuntu-latest
     steps:
