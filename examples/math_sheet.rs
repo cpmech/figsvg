@@ -10,7 +10,7 @@ use figsvg::math;
 use figsvg::{Anchor, Canvas, Color, Stroke, GRAY_LIGHT, STEEL_BLUE};
 
 fn main() -> std::io::Result<()> {
-    let mut canvas = Canvas::new(620.0, 580.0);
+    let mut canvas = Canvas::new(620.0, 618.0);
     let ink = Color::BLACK;
 
     canvas.text("Math labels", [28.0, 34.0], 15.0, Anchor::StartBaseline, ink);
@@ -26,7 +26,7 @@ fn main() -> std::io::Result<()> {
     canvas.text("construct", [505.0, 80.0], 8.0, Anchor::StartBaseline, ink);
     canvas.line([28.0, 88.0], [592.0, 88.0], &Stroke::hairline().with_color(GRAY_LIGHT));
 
-    let rows: [(&str, &str, Color); 12] = [
+    let rows: [(&str, &str, Color); 13] = [
         (r"\alpha \beta \gamma \kappa \pi \Omega", "Greek letters", ink),
         (r"\pm \le \to \infty", "symbols", ink),
         (r"x", "variable, italic", ink),
@@ -39,6 +39,7 @@ fn main() -> std::io::Result<()> {
         (r"\sqrt{x_1}", "radical", ink),
         (r"\beta = 1.43", "colored label", STEEL_BLUE),
         (r"a<b & c>d", "escaping", ink),
+        (r"\mathcal{CL}", "calligraphic script", ink),
     ];
 
     for (index, (source, construct, color)) in rows.iter().enumerate() {
@@ -51,7 +52,7 @@ fn main() -> std::io::Result<()> {
 
     canvas.text(
         r"A barred run (\sqrt or a \dfrac part) has no spaces; \dfrac must stand alone.",
-        [28.0, 558.0],
+        [28.0, 596.0],
         8.0,
         Anchor::StartBaseline,
         ink,

@@ -430,6 +430,8 @@ pub enum Marker {
     Diamond,
     /// Diagonal cross (`x`).
     Cross,
+    /// Thick filled diagonal cross (`X`).
+    FilledCross,
     /// Axis-aligned plus (`+`).
     Plus,
     /// Five-pointed star (`*`).
@@ -437,7 +439,7 @@ pub enum Marker {
 }
 
 impl Marker {
-    /// Parses Matplotlib-style marker codes (`"o"`, `"s"`, `"^"`, `"v"`, `"D"`, `"x"`, `"+"`, `"*"`, `"none"`).
+    /// Parses Matplotlib-style marker codes (`"o"`, `"s"`, `"^"`, `"v"`, `"D"`, `"x"`, `"X"`, `"+"`, `"*"`, `"none"`).
     ///
     /// # Errors
     ///
@@ -450,7 +452,8 @@ impl Marker {
             "^" | "triangle_up" => Ok(Self::TriangleUp),
             "v" | "triangle_down" => Ok(Self::TriangleDown),
             "D" | "d" | "diamond" => Ok(Self::Diamond),
-            "x" | "X" | "cross" => Ok(Self::Cross),
+            "x" | "cross" => Ok(Self::Cross),
+            "X" | "filled_cross" => Ok(Self::FilledCross),
             "+" | "plus" => Ok(Self::Plus),
             "*" | "star" => Ok(Self::Star),
             _ => Err("unknown marker shape"),
@@ -604,6 +607,8 @@ mod tests {
         assert_eq!(Marker::parse("v"), Ok(Marker::TriangleDown));
         assert_eq!(Marker::parse("D"), Ok(Marker::Diamond));
         assert_eq!(Marker::parse("x"), Ok(Marker::Cross));
+        assert_eq!(Marker::parse("X"), Ok(Marker::FilledCross));
+        assert_eq!(Marker::parse("filled_cross"), Ok(Marker::FilledCross));
         assert_eq!(Marker::parse("+"), Ok(Marker::Plus));
         assert_eq!(Marker::parse("*"), Ok(Marker::Star));
         assert_eq!(Marker::parse("none"), Ok(Marker::None));

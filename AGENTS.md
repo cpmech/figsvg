@@ -38,16 +38,16 @@ Output is deterministic: the same input writes the same bytes.
   `0bfca2967f65b8f58481ead742a7c784` unless a style constant changes on purpose, in which case update
   both the asset and this line.
 - Math sheet: `cargo run --example math_sheet` rewrites `assets/math-sheet.svg`; its md5 must stay
-  `8eadfa436f9403aacc94b7f2f874d4b9` unless the math renderer or sheet changes on purpose, in which
+  `cb47f0472b3ba4d8f35d4be65c439c83` unless the math renderer or sheet changes on purpose, in which
   case update both the asset and this line.
 - Plot sheet: `cargo run --example plot_sheet` rewrites `assets/plot-sheet.svg`; its md5 must stay
-  `847d4c4feedc46e06a9824d1c11f8d7e` unless the plot renderer or sheet changes on purpose, in which
+  `5fe4491c1a1ca5723480c04c8d23e5e0` unless the plot renderer or sheet changes on purpose, in which
   case update both the asset and this line.
 - Bar & histogram sheet: `cargo run --example bar_hist_sheet` rewrites `assets/bar-hist-sheet.svg`;
   its md5 must stay `5c8a3d6528c0a0155f82f83ec0d190e8` unless the bar/histogram renderer or sheet
   changes on purpose, in which case update both the asset and this line.
 - Contour sheet: `cargo run --example contour_sheet` rewrites `assets/contour-sheet.svg`; its md5 must
-  stay `cd837ee3cc7dfec45643012ade4669e3` unless the contour renderer or sheet changes on purpose, in
+  stay `1e86be8ab1fb2214ae61fd652e67ce68` unless the contour renderer or sheet changes on purpose, in
   which case update both the asset and this line.
 - Diagram sheet: `cargo run --example diagram_sheet` rewrites `assets/diagram-sheet.svg`; its md5 must
   stay `f32d7fa19766448f2e4601b57758b2ed` unless the diagram renderer or sheet changes on purpose, in

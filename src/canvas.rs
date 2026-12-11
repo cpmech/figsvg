@@ -499,6 +499,30 @@ impl Canvas {
                 self.line([cx - d, cy - d], [cx + d, cy + d], &style.stroke);
                 self.line([cx - d, cy + d], [cx + d, cy - d], &style.stroke);
             }
+            Marker::FilledCross => {
+                let l = r * 1.15;
+                let t = r * 0.38;
+                let c = std::f64::consts::FRAC_1_SQRT_2;
+                let raw = [
+                    [t, t],
+                    [l, t],
+                    [l, -t],
+                    [t, -t],
+                    [t, -l],
+                    [-t, -l],
+                    [-t, -t],
+                    [-l, -t],
+                    [-l, t],
+                    [-t, t],
+                    [-t, l],
+                    [t, l],
+                ];
+                let mut pts = [[0.0; 2]; 12];
+                for (dst, [px, py]) in pts.iter_mut().zip(raw) {
+                    *dst = [cx + (px - py) * c, cy + (px + py) * c];
+                }
+                self.polygon(&pts, &style.stroke, style.fill);
+            }
             Marker::Plus => {
                 self.line([cx - r, cy], [cx + r, cy], &style.stroke);
                 self.line([cx, cy - r], [cx, cy + r], &style.stroke);
@@ -1012,5 +1036,19 @@ mod tests {
         assert_eq!(saved, canvas.finish());
         assert_eq!(fmt_number(-0.0), "0");
         assert_eq!(fmt_number(-0.0001), "0");
+    }
+
+    #[test]
+    fn filled_cross_marker_emits_polygon_heavier_than_cross_lines() {
+        let mut c_cross = Canvas::new(40.0, 40.0);
+        c_cross.marker([20.0, 20.0], &MarkerStyle::filled(Marker::Cross, Color::BLACK));
+        let s_cross = c_cross.finish();
+        assert_eq!(s_cross.matches("<line ").count(), 2);
+
+        let mut c_filled = Canvas::new(40.0, 40.0);
+        c_filled.marker([20.0, 20.0], &MarkerStyle::filled(Marker::FilledCross, Color::BLACK));
+        let s_filled = c_filled.finish();
+        assert_eq!(s_filled.matches("<polygon ").count(), 1);
+        assert!(s_filled.contains("fill=\"#000000\""));
     }
 }

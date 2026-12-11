@@ -404,6 +404,7 @@ fn char_em_width(ch: char, style: Style) -> f64 {
         | 'φ' | 'χ' | 'ψ' | 'ω' => 0.54,
         'ι' => 0.32,
         'Γ' | 'Δ' | 'Θ' | 'Λ' | 'Ξ' | 'Π' | 'Σ' | 'Υ' | 'Φ' | 'Ψ' | 'Ω' => 0.72,
+        '\u{1D49C}'..='\u{1D4B5}' | 'ℬ' | 'ℰ' | 'ℱ' | 'ℋ' | 'ℐ' | 'ℒ' | 'ℳ' | 'ℛ' => 0.72,
         '₀'..='₉' | '⁰'..='⁹' | '₊'..='₎' | '⁺'..='⁾' => 0.38,
         _ => 0.54,
     };
@@ -744,6 +745,28 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+            "mathcal" => {
+                let body = self.parse_argument(StyleMode { upright: true, ..mode })?;
+                for node in body {
+                    match node {
+                        Node::Run(text, _) => {
+                            for ch in text.chars() {
+                                let mapped = math_script(ch).ok_or("unsupported calligraphic symbol")?;
+                                push_run(
+                                    nodes,
+                                    mapped,
+                                    Style {
+                                        italic: false,
+                                        bold: mode.bold,
+                                        underline: mode.underline,
+                                    },
+                                );
+                            }
+                        }
+                        _ => return Err("unsupported calligraphic symbol"),
+                    }
+                }
+            }
             _ => return Err("unknown command"),
         }
         Ok(())
@@ -871,6 +894,27 @@ fn double_struck(ch: char) -> Option<char> {
     })
 }
 
+/// Maps an uppercase ASCII letter to its Unicode mathematical script character.
+fn math_script(ch: char) -> Option<char> {
+    Some(match ch {
+        'B' => '\u{212C}',
+        'E' => '\u{2130}',
+        'F' => '\u{2131}',
+        'H' => '\u{210B}',
+        'I' => '\u{2110}',
+        'L' => '\u{2112}',
+        'M' => '\u{2133}',
+        'R' => '\u{211B}',
+        'A'..='Z' => char::from_u32(0x1D49C + (ch as u32 - 'A' as u32))?,
+        _ => return None,
+    })
+}
+
+/// Returns whether `ch` requires the `Libertinus Math` font family (Unicode Mathematical Alphanumeric Symbols).
+fn needs_math_font(ch: char) -> bool {
+    (ch as u32) >= 0x1D400
+}
+
 /// Returns the style of a literal character.
 fn style_for(ch: char, mode: StyleMode) -> Style {
     Style {
@@ -885,10 +929,11 @@ fn is_italic_letter(ch: char) -> bool {
     ch.is_ascii_alphabetic() || (matches!(ch, '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}') && !matches!(ch, '\u{0391}'..='\u{03A9}'))
 }
 
-/// Appends a character, merging it with the previous run when the style matches.
+/// Appends a character, merging it with the previous run when the style and font family match.
 fn push_run(nodes: &mut Vec<Node>, ch: char, style: Style) {
+    let ch_math = needs_math_font(ch);
     if let Some(Node::Run(text, previous)) = nodes.last_mut() {
-        if *previous == style {
+        if *previous == style && text.chars().next().is_some_and(|c| needs_math_font(c) == ch_math) {
             text.push(ch);
             return;
         }
@@ -953,7 +998,26 @@ fn nodes_are_tall(nodes: &[Node]) -> bool {
                 || ch.is_ascii_digit()
                 || matches!(
                     ch,
-                    'b' | 'd' | 'f' | 'h' | 'i' | 'j' | 'k' | 'l' | 't' | 'β' | 'δ' | 'ζ' | 'θ' | 'ϑ' | 'λ' | 'ξ' | 'ϕ' | 'φ' | 'ψ' | 'ℓ'
+                    'b' | 'd'
+                        | 'f'
+                        | 'h'
+                        | 'i'
+                        | 'j'
+                        | 'k'
+                        | 'l'
+                        | 't'
+                        | 'β'
+                        | 'δ'
+                        | 'ζ'
+                        | 'θ'
+                        | 'ϑ'
+                        | 'λ'
+                        | 'ξ'
+                        | 'ϕ'
+                        | 'φ'
+                        | 'ψ'
+                        | 'ℓ'
+                        | '\u{1D49C}'..='\u{1D4B5}' | 'ℬ' | 'ℰ' | 'ℱ' | 'ℋ' | 'ℐ' | 'ℒ' | 'ℳ' | 'ℛ'
                 )
         }),
         Node::Accent { body, .. } | Node::Script { body, .. } | Node::Sqrt(body) => nodes_are_tall(body),
@@ -1236,9 +1300,10 @@ fn render_fraction_part(nodes: &[Node], x_px: f64, y_px: f64, barred: bool, size
     Ok(())
 }
 
-/// Writes one leaf run, wrapped in `<tspan>` when styled, underlined, overlined, or shifted.
+/// Writes one leaf run, wrapped in `<tspan>` when styled, underlined, overlined, shifted, or using `Libertinus Math`.
 fn render_run(text: &str, style: Style, overline: bool, dx: Option<&str>, dy: Option<&str>, out: &mut String) {
-    if style.italic || style.bold || style.underline || overline || dx.is_some() || dy.is_some() {
+    let use_math_font = text.chars().any(needs_math_font);
+    if style.italic || style.bold || style.underline || overline || use_math_font || dx.is_some() || dy.is_some() {
         out.push_str("<tspan");
         if let Some(dx_text) = dx {
             out.push_str(" dx=\"");
@@ -1249,6 +1314,9 @@ fn render_run(text: &str, style: Style, overline: bool, dx: Option<&str>, dy: Op
             out.push_str(" dy=\"");
             out.push_str(dy_text);
             out.push('"');
+        }
+        if use_math_font {
+            out.push_str(" font-family=\"Libertinus Math\"");
         }
         if style.italic {
             out.push_str(" font-style=\"italic\"");
@@ -1796,5 +1864,47 @@ mod tests {
         assert!(render_rich_text(r"$\sqrt{x^q}$", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK).contains("sqrt"));
         assert!(render_rich_text("a$$b", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK).contains("ab"));
         assert!(render_rich_text("price $50", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK).contains("$50"));
+    }
+
+    #[test]
+    fn mathcal_emits_libertinus_math_run_and_paper_expressions_parse() {
+        let c = label(r"\mathcal{C}", 12.0).unwrap();
+        assert_eq!(c.fragment.matches("font-family=\"Libertinus Math\"").count(), 1);
+        assert!(c.fragment.contains("<tspan font-family=\"Libertinus Math\">\u{1D49E}</tspan>"));
+        // BMP script letters (like L = U+2112) stay in Libertinus Serif, while SMP letters switch to Libertinus Math.
+        let cl = label(r"\mathcal{CL}", 12.0).unwrap();
+        assert_eq!(cl.fragment.matches("font-family=\"Libertinus Math\"").count(), 1);
+        assert!(cl.fragment.contains('\u{1D49E}'));
+        assert!(cl.fragment.contains('\u{2112}'));
+        // All 26 uppercase letters map cleanly.
+        let all_upper = label(r"\mathcal{ABCDEFGHIJKLMNOPQRSTUVWXYZ}", 12.0).unwrap();
+        assert!(all_upper.fragment.contains('\u{212C}')); // B
+        assert!(all_upper.fragment.contains('\u{2130}')); // E
+        assert!(all_upper.fragment.contains('\u{2131}')); // F
+        assert!(all_upper.fragment.contains('\u{210B}')); // H
+        assert!(all_upper.fragment.contains('\u{2110}')); // I
+        assert!(all_upper.fragment.contains('\u{2112}')); // L
+        assert!(all_upper.fragment.contains('\u{2133}')); // M
+        assert!(all_upper.fragment.contains('\u{211B}')); // R
+                                                          // Non-uppercase and structured arguments are rejected.
+        assert!(label(r"\mathcal{1}", 12.0).is_err());
+        assert!(label(r"\mathcal{\sqrt{A}}", 12.0).is_err());
+
+        // Width estimator and tall-glyph check handle script capitals.
+        assert!(estimate_rich_width(r"$L_{\mathcal{C}}$", 10.0) > 0.0);
+        assert!(label(r"\hat{\mathcal{C}}", 12.0).is_ok());
+
+        // Manuscript math expressions all parse and render cleanly.
+        for expr in [
+            r"\sigma_\theta^{\mathrm{res}}(a)",
+            r"\bar{u}_y",
+            r"\|\phi\|_\infty",
+            r"D_{\mathbf{1}}",
+            r"(\mathbf{u}_k, \lambda_k)",
+            r"\dot{\mathbf{u}}",
+        ] {
+            let lbl = label(expr, 11.0).unwrap_or_else(|e| panic!("failed to parse `{expr}`: {e}"));
+            assert!(lbl.fragment.starts_with("<text "));
+        }
     }
 }

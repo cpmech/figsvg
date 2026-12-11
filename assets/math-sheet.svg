@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 580" width="620" height="580">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 618" width="620" height="618">
 <text x="28" y="34" font-family="Libertinus Serif" font-size="15" fill="#000000" text-anchor="start" dominant-baseline="auto">Math labels</text>
 <text x="28" y="54" font-family="Libertinus Serif" font-size="9" fill="#000000" text-anchor="start" dominant-baseline="auto">The figsvg::math subset, one row per construct</text>
 <text x="28" y="80" font-family="Libertinus Serif" font-size="8" fill="#000000" text-anchor="start" dominant-baseline="auto">source</text>
@@ -65,5 +65,10 @@
 <text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-style="italic">a</tspan>&lt;<tspan font-style="italic">b</tspan> &amp; <tspan font-style="italic">c</tspan>&gt;<tspan font-style="italic">d</tspan></text>
 </g>
 <text x="505" y="530" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">escaping</text>
-<text x="28" y="558" font-family="Libertinus Serif" font-size="8" fill="#000000" text-anchor="start" dominant-baseline="auto">A barred run (\sqrt or a \dfrac part) has no spaces; \dfrac must stand alone.</text>
+<text x="28" y="568" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\mathcal{CL}</text>
+<g transform="translate(310 568)">
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-family="Libertinus Math">𝒞</tspan>ℒ</text>
+</g>
+<text x="505" y="568" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">calligraphic script</text>
+<text x="28" y="596" font-family="Libertinus Serif" font-size="8" fill="#000000" text-anchor="start" dominant-baseline="auto">A barred run (\sqrt or a \dfrac part) has no spaces; \dfrac must stand alone.</text>
 </svg>

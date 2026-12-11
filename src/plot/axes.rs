@@ -13,10 +13,10 @@ use crate::plot::contour::{ColorbarPos, ContourPlot};
 use crate::plot::hist::{HistStyle, Histogram};
 use crate::plot::inset::InsetSpec;
 use crate::plot::legend::{Legend, LegendEntry, LegendPos, LegendSwatch};
-use crate::plot::series::{FillBetween, LinePlot, RayEndpoint, RefKind, RefLine};
+use crate::plot::series::{FillBetween, LinePlot, RayEndpoint, RefKind, RefLine, Span, SpanKind};
 use crate::plot::shapes::{CurveSeg, DataShape};
 use crate::plot::slope_icon::SlopeIcon;
-use crate::plot::ticks::{generate_ticks, Scale, TickSet, TickSpec};
+use crate::plot::ticks::{generate_ticks, symlog_forward, symlog_inverse, Scale, TickSet, TickSpec};
 use crate::style::{Color, Fill, LineStyle, Marker, Stroke, GRAY_LIGHT, GRAY_MID, LABEL_PX, PALETTE, TICK_PX};
 
 /// Length of major tick marks, in pixels.
@@ -24,6 +24,20 @@ const MAJOR_TICK_PX: f64 = 3.5;
 
 /// Length of minor tick marks, in pixels.
 const MINOR_TICK_PX: f64 = 2.0;
+
+/// Horizontal alignment of an [`Axes`] title relative to the plot frame.
+///
+/// Long titles are not wrapped or clipped and may extend beyond the figure edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleAlign {
+    /// Aligns the title flush with the left spine (`Anchor::StartBaseline`).
+    Left,
+    /// Centers the title above the plot frame (`Anchor::MiddleBaseline`, default).
+    #[default]
+    Center,
+    /// Aligns the title flush with the right spine (`Anchor::EndBaseline`).
+    Right,
+}
 
 /// Visibility of the four border spines around an [`Axes`] plot box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +172,17 @@ fn axis_fraction(value: f64, min: f64, max: f64, scale: Scale) -> Option<f64> {
                 None
             } else {
                 Some((value.log10() - lmin) / span)
+            }
+        }
+        Scale::Symlog { linthresh, linscale } => {
+            let tval = symlog_forward(value, linthresh, linscale)?;
+            let tmin = symlog_forward(min, linthresh, linscale)?;
+            let tmax = symlog_forward(max, linthresh, linscale)?;
+            let span = tmax - tmin;
+            if span <= 0.0 || !span.is_finite() {
+                None
+            } else {
+                Some((tval - tmin) / span)
             }
         }
     }
@@ -330,6 +355,7 @@ type OverlayFn = Box<dyn Fn(&mut Canvas, &DataMap)>;
 pub struct Axes {
     lines: Vec<LinePlot>,
     fills: Vec<FillBetween>,
+    spans: Vec<Span>,
     bars: Vec<BarPlot>,
     hists: Vec<Histogram>,
     contours: Vec<ContourPlot>,
@@ -341,6 +367,7 @@ pub struct Axes {
     arrows: Vec<PlotArrow>,
     overlays: Vec<OverlayFn>,
     title: String,
+    title_align: Option<TitleAlign>,
     xlabel: String,
     ylabel: String,
     xlabel_color: Color,
@@ -404,6 +431,7 @@ impl Axes {
         Self {
             lines: Vec::new(),
             fills: Vec::new(),
+            spans: Vec::new(),
             bars: Vec::new(),
             hists: Vec::new(),
             contours: Vec::new(),
@@ -415,6 +443,7 @@ impl Axes {
             arrows: Vec::new(),
             overlays: Vec::new(),
             title: String::new(),
+            title_align: None,
             xlabel: String::new(),
             ylabel: String::new(),
             xlabel_color: Color::BLACK,
@@ -559,6 +588,9 @@ impl Axes {
     }
 
     /// Adds a side-by-side grouped horizontal bar chart over `categories` for each `(label, values, color)` group.
+    ///
+    /// Category labels containing `'\n'` render as stacked multi-line tick labels, with the widest
+    /// line determining the left margin.
     pub fn barh_grouped(&mut self, categories: &[&str], groups: &[(&str, &[f64], Color)], value_labels: BarLabelPos, decimals: usize) -> &mut Self {
         let n_cat = categories.len();
         let n_grp = groups.len();
@@ -583,6 +615,20 @@ impl Axes {
             self.bars.push(bp);
         }
         self
+    }
+
+    /// Adds a vertical shaded band spanning the full height between `x0` and `x1`.
+    pub fn vspan(&mut self, x0: f64, x1: f64) -> &mut Span {
+        self.spans.push(Span::vertical(x0, x1));
+        let idx = self.spans.len() - 1;
+        &mut self.spans[idx]
+    }
+
+    /// Adds a horizontal shaded band spanning the full width between `y0` and `y1`.
+    pub fn hspan(&mut self, y0: f64, y1: f64) -> &mut Span {
+        self.spans.push(Span::horizontal(y0, y1));
+        let idx = self.spans.len() - 1;
+        &mut self.spans[idx]
     }
 
     /// Adds a pre-built [`BarPlot`] series.
@@ -788,6 +834,14 @@ impl Axes {
         self
     }
 
+    /// Sets the horizontal alignment of this panel's title relative to the plot frame.
+    ///
+    /// Long titles are not wrapped or clipped and may extend beyond the figure edges.
+    pub fn title_align(&mut self, align: TitleAlign) -> &mut Self {
+        self.title_align = Some(align);
+        self
+    }
+
     /// Sets the x-axis label (supports inline `$...$` math).
     pub fn xlabel(&mut self, label: &str) -> &mut Self {
         self.xlabel = label.to_string();
@@ -942,6 +996,24 @@ impl Axes {
         }
         if my.is_finite() && my >= 0.0 {
             self.margin_y = my;
+        }
+        self
+    }
+
+    /// Sets the x-axis coordinate [`Scale`]. Invalid parameters (such as non-positive symlog
+    /// `linthresh` or `linscale`) are ignored.
+    pub fn x_scale(&mut self, scale: Scale) -> &mut Self {
+        if scale.is_valid() {
+            self.x_scale = scale;
+        }
+        self
+    }
+
+    /// Sets the y-axis coordinate [`Scale`]. Invalid parameters (such as non-positive symlog
+    /// `linthresh` or `linscale`) are ignored.
+    pub fn y_scale(&mut self, scale: Scale) -> &mut Self {
+        if scale.is_valid() {
+            self.y_scale = scale;
         }
         self
     }
@@ -1208,12 +1280,12 @@ impl Axes {
     }
 
     /// Returns the coordinate scale used by the x-axis.
-    pub(crate) fn x_scale(&self) -> Scale {
+    pub(crate) fn current_x_scale(&self) -> Scale {
         self.x_scale
     }
 
     /// Returns the coordinate scale used by the y-axis.
-    pub(crate) fn y_scale(&self) -> Scale {
+    pub(crate) fn current_y_scale(&self) -> Scale {
         self.y_scale
     }
 
@@ -1408,6 +1480,7 @@ impl Axes {
             if self.show_grid && !self.hide_axes && has_filled_contour {
                 self.draw_grid(c, &map, &xticks, &yticks);
             }
+            self.draw_spans(c, &map);
             self.draw_fills(c, &map);
             self.draw_histograms(c, &map, &mut occupied_points);
             self.draw_bars(c, &map, &mut occupied_points);
@@ -1453,13 +1526,8 @@ impl Axes {
             self.draw_labels(canvas, &map, &margins, opts, has_twinx);
         } else if !self.title.is_empty() {
             let title_y = rect.top() + 4.0 + self.title_font_size * 0.85;
-            canvas.rich_text(
-                &self.title,
-                [plot_rect.center()[0], title_y],
-                self.title_font_size,
-                Anchor::MiddleBaseline,
-                Color::BLACK,
-            );
+            let (tx, t_anchor) = self.title_x_and_anchor(plot_rect, opts);
+            canvas.rich_text(&self.title, [tx, title_y], self.title_font_size, t_anchor, Color::BLACK);
         }
 
         // 7. Colorbar (for the first contour that requests one, unless suppressed by Figure::shared_colorbar).
@@ -1572,6 +1640,17 @@ impl Axes {
                 });
             }
         }
+        for span in &self.spans {
+            if !span.label.is_empty() {
+                entries.push(LegendEntry {
+                    label: span.label.clone(),
+                    swatch: LegendSwatch::Patch {
+                        fill: Some(span.resolved_fill()),
+                        stroke: span.stroke,
+                    },
+                });
+            }
+        }
         for (idx, fill) in self.fills.iter().enumerate() {
             if !fill.label.is_empty() {
                 let color = fill.color.unwrap_or(PALETTE[idx % PALETTE.len()]);
@@ -1636,7 +1715,7 @@ impl Axes {
     fn resolve_twinx_y_bounds(&self) -> (f64, f64) {
         let mut y_lo = f64::INFINITY;
         let mut y_hi = f64::NEG_INFINITY;
-        let accept = |v: f64, scale: Scale| -> bool { v.is_finite() && (scale == Scale::Linear || v > 0.0) };
+        let accept = |v: f64, scale: Scale| -> bool { v.is_finite() && (scale != Scale::Log10 || v > 0.0) };
         for line in &self.lines {
             if !line.twinx {
                 continue;
@@ -1680,7 +1759,7 @@ impl Axes {
         let mut y_lo = f64::INFINITY;
         let mut y_hi = f64::NEG_INFINITY;
 
-        let accept = |v: f64, scale: Scale| -> bool { v.is_finite() && (scale == Scale::Linear || v > 0.0) };
+        let accept = |v: f64, scale: Scale| -> bool { v.is_finite() && (scale != Scale::Log10 || v > 0.0) };
 
         for line in &self.lines {
             for (&x, &y) in line.x.iter().zip(&line.y) {
@@ -1781,7 +1860,7 @@ impl Axes {
             if comp.edges.len() >= 2 {
                 x_lo = x_lo.min(comp.edges[0]);
                 x_hi = x_hi.max(comp.edges[comp.edges.len() - 1]);
-                if self.y_scale == Scale::Linear {
+                if self.y_scale != Scale::Log10 {
                     y_lo = y_lo.min(0.0);
                     pin_y_zero = true;
                 }
@@ -1839,10 +1918,10 @@ impl Axes {
         let (mut xmin, mut xmax) = pad_range(x_lo, x_hi, self.x_scale, mx);
         let (mut ymin, mut ymax) = pad_range(y_lo, y_hi, self.y_scale, my);
 
-        if pin_y_zero && y_lo >= 0.0 && self.y_scale == Scale::Linear {
+        if pin_y_zero && y_lo >= 0.0 && self.y_scale != Scale::Log10 {
             ymin = 0.0;
         }
-        if pin_x_zero && x_lo >= 0.0 && self.x_scale == Scale::Linear {
+        if pin_x_zero && x_lo >= 0.0 && self.x_scale != Scale::Log10 {
             xmin = 0.0;
         }
 
@@ -2145,6 +2224,53 @@ impl Axes {
         }
     }
 
+    fn draw_spans(&self, canvas: &mut Canvas, map: &DataMap) {
+        let r = map.plot_rect;
+        let (xmin, xmax) = map.xlim();
+        let (ymin, ymax) = map.ylim();
+        for span in &self.spans {
+            let fill = Some(span.resolved_fill());
+            match span.kind {
+                SpanKind::Vertical(x0, x1) => {
+                    if !x0.is_finite() || !x1.is_finite() {
+                        continue;
+                    }
+                    let (lo, hi) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+                    let eff_lo = lo.clamp(xmin, xmax);
+                    let eff_hi = hi.clamp(xmin, xmax);
+                    if eff_hi <= eff_lo {
+                        continue;
+                    }
+                    if let (Some(p0), Some(p1)) = (map.x_to_px(eff_lo), map.x_to_px(eff_hi)) {
+                        let left = p0.min(p1);
+                        let width = (p1 - p0).abs();
+                        if width > 0.0 {
+                            canvas.rect(left, r.top(), width, r.height, &span.stroke, fill);
+                        }
+                    }
+                }
+                SpanKind::Horizontal(y0, y1) => {
+                    if !y0.is_finite() || !y1.is_finite() {
+                        continue;
+                    }
+                    let (lo, hi) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
+                    let eff_lo = lo.clamp(ymin, ymax);
+                    let eff_hi = hi.clamp(ymin, ymax);
+                    if eff_hi <= eff_lo {
+                        continue;
+                    }
+                    if let (Some(p0), Some(p1)) = (map.y_to_px(eff_lo), map.y_to_px(eff_hi)) {
+                        let top = p0.min(p1);
+                        let height = (p1 - p0).abs();
+                        if height > 0.0 {
+                            canvas.rect(r.left(), top, r.width, height, &span.stroke, fill);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn draw_fills(&self, canvas: &mut Canvas, map: &DataMap) {
         for (idx, fb) in self.fills.iter().enumerate() {
             let color = fb.color.unwrap_or(PALETTE[idx % PALETTE.len()]);
@@ -2432,7 +2558,10 @@ impl Axes {
     }
 
     fn draw_lines(&self, canvas: &mut Canvas, map: &DataMap, map_twinx: &DataMap, clipped_pass: bool, occupied: &mut Vec<Pt>) {
-        for (idx, line) in self.lines.iter().enumerate() {
+        let mut order: Vec<usize> = (0..self.lines.len()).collect();
+        order.sort_by_key(|&i| self.lines[i].zorder);
+        for idx in order {
+            let line = &self.lines[idx];
             let active_map = if line.twinx { map_twinx } else { map };
             let fallback = PALETTE[idx % PALETTE.len()];
             let stroke = line.resolved_stroke(fallback);
@@ -2685,13 +2814,8 @@ impl Axes {
                 );
             }
             if !self.title.is_empty() {
-                canvas.rich_text(
-                    &self.title,
-                    [r.center()[0], r.top() - 7.0],
-                    self.title_font_size,
-                    Anchor::MiddleBaseline,
-                    Color::BLACK,
-                );
+                let (tx, t_anchor) = self.title_x_and_anchor(r, opts);
+                canvas.rich_text(&self.title, [tx, r.top() - 7.0], self.title_font_size, t_anchor, Color::BLACK);
             }
             return;
         }
@@ -2731,13 +2855,16 @@ impl Axes {
             } else {
                 r.top() - margins.top_colorbar_space - 7.0
             };
-            canvas.rich_text(
-                &self.title,
-                [r.center()[0], y],
-                self.title_font_size,
-                Anchor::MiddleBaseline,
-                Color::BLACK,
-            );
+            let (tx, t_anchor) = self.title_x_and_anchor(r, opts);
+            canvas.rich_text(&self.title, [tx, y], self.title_font_size, t_anchor, Color::BLACK);
+        }
+    }
+
+    fn title_x_and_anchor(&self, r: Rect, opts: RenderOptions<'_>) -> (f64, Anchor) {
+        match self.title_align.unwrap_or(opts.default_title_align) {
+            TitleAlign::Left => (r.left(), Anchor::StartBaseline),
+            TitleAlign::Center => (r.center()[0], Anchor::MiddleBaseline),
+            TitleAlign::Right => (r.right(), Anchor::EndBaseline),
         }
     }
 }
@@ -2753,6 +2880,7 @@ pub(crate) struct RenderOptions<'a> {
     pub(crate) shared_xlim: Option<(f64, f64)>,
     pub(crate) shared_ylim: Option<(f64, f64)>,
     pub(crate) shared_contour_levels: Option<&'a [f64]>,
+    pub(crate) default_title_align: TitleAlign,
 }
 
 struct Margins {
@@ -2905,6 +3033,23 @@ fn pad_range(lo: f64, hi: f64, scale: Scale, margin: f64) -> (f64, f64) {
             } else {
                 let pad = (span * margin).max(0.05);
                 (10.0_f64.powf(llo - pad), 10.0_f64.powf(lhi + pad))
+            }
+        }
+        Scale::Symlog { linthresh, linscale } => {
+            let (Some(tlo), Some(thi)) = (symlog_forward(lo, linthresh, linscale), symlog_forward(hi, linthresh, linscale)) else {
+                return (lo, hi);
+            };
+            let span = thi - tlo;
+            let (new_tlo, new_thi) = if span <= 1e-12 {
+                let delta = linthresh * 0.5;
+                (tlo - delta, thi + delta)
+            } else {
+                let pad = span * margin;
+                (tlo - pad, thi + pad)
+            };
+            match (symlog_inverse(new_tlo, linthresh, linscale), symlog_inverse(new_thi, linthresh, linscale)) {
+                (Some(nlo), Some(nhi)) => (nlo, nhi),
+                _ => (lo, hi),
             }
         }
     }
@@ -3125,5 +3270,170 @@ mod tests {
         let mut blank = Canvas::new(80.0, 60.0);
         draw_multiline_rich(&mut blank, "", [10.0, 10.0], 9.0, Anchor::StartBaseline, Color::BLACK, false);
         assert!(!blank.finish().contains("<text "));
+    }
+
+    #[test]
+    fn symlog_axes_padding_grid_and_invalid_params() {
+        let mut ax = Axes::new();
+        // Invalid linthresh = 0 is ignored and keeps the linear scale.
+        ax.x_scale(Scale::Symlog {
+            linthresh: 0.0,
+            linscale: 1.0,
+        });
+        assert_eq!(ax.x_scale, Scale::Linear);
+        ax.y_scale(Scale::Symlog {
+            linthresh: 0.2,
+            linscale: -1.0,
+        });
+        assert_eq!(ax.y_scale, Scale::Linear);
+
+        let scale = Scale::Symlog {
+            linthresh: 0.2,
+            linscale: 1.15,
+        };
+        ax.x_scale(scale).grid(true);
+        ax.plot(&[-0.3, 0.0, 0.2, 1.0, 10.0, 100.0, 1000.0], &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let (xmin, xmax, _, _) = ax.resolve_bounds();
+        assert!(xmin < -0.3 && xmax > 1000.0);
+
+        let mut canvas = Canvas::new(360.0, 220.0);
+        ax.render_to(&mut canvas, Rect::new(0.0, 0.0, 360.0, 220.0));
+        let svg = canvas.finish();
+        assert!(svg.contains("<polyline "));
+        // Grid lines are emitted for each major symlog tick.
+        assert!(svg.matches("<line ").count() >= 7);
+
+        // Degenerate symlog bounds (constant value) still pad cleanly.
+        let (plo, phi) = pad_range(0.0, 0.0, scale, 0.05);
+        assert!(plo < 0.0 && phi > 0.0);
+        assert_eq!(
+            pad_range(
+                0.0,
+                1.0,
+                Scale::Symlog {
+                    linthresh: 0.0,
+                    linscale: 1.0
+                },
+                0.05
+            ),
+            (0.0, 1.0)
+        );
+        assert!(axis_fraction(
+            1.0,
+            0.0,
+            10.0,
+            Scale::Symlog {
+                linthresh: 0.0,
+                linscale: 1.0
+            }
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn vspan_and_hspan_render_under_curves_with_clipping_and_legend() {
+        let mut ax = Axes::new();
+        ax.xlim(0.0, 10.0).ylim(0.0, 10.0);
+        ax.plot(&[0.0, 10.0], &[1.0, 9.0]).label("curve");
+        // Reversed bounds and out-of-range clipping at both ends.
+        ax.vspan(12.0, 6.0)
+            .fill(Fill::solid(Color::new(0x11, 0x22, 0x33)))
+            .alpha(0.2)
+            .stroke(Stroke::hairline())
+            .label("vband");
+        ax.hspan(-2.0, 4.0)
+            .fill(Fill::solid(Color::new(0x44, 0x55, 0x66)))
+            .alpha(0.25)
+            .label("hband");
+        // Out-of-bounds and NaN spans are silently skipped.
+        ax.vspan(20.0, 30.0);
+        ax.hspan(f64::NAN, 2.0);
+        ax.legend(LegendPos::UpperLeft);
+
+        let svg = ax.finish(320.0, 220.0);
+        let span_pos = svg.find("#112233").expect("vspan fill present");
+        let hspan_pos = svg.find("#445566").expect("hspan fill present");
+        let curve_pos = svg.find("<polyline ").expect("curve present");
+        assert!(span_pos < curve_pos, "vspan must be drawn before curves");
+        assert!(hspan_pos < curve_pos, "hspan must be drawn before curves");
+        assert!(svg.contains("vband"));
+        assert!(svg.contains("hband"));
+    }
+
+    #[test]
+    fn title_align_zorder_multiline_barh_and_inset_corners() {
+        use crate::plot::{Corner, Figure};
+
+        // C1: TitleAlign Left, Center, Right + Figure::title_align default.
+        let mut fig = Figure::new(600.0, 200.0);
+        fig.grid(1, 3).title_align(TitleAlign::Left);
+        fig.axes(0, 0).title("LeftTitle").plot(&[0.0, 1.0], &[0.0, 1.0]);
+        fig.axes(0, 1)
+            .title("CenterTitle")
+            .title_align(TitleAlign::Center)
+            .plot(&[0.0, 1.0], &[0.0, 1.0]);
+        fig.axes(0, 2)
+            .title("RightTitle")
+            .title_align(TitleAlign::Right)
+            .plot(&[0.0, 1.0], &[0.0, 1.0]);
+        let fsvg = fig.finish();
+        assert!(fsvg.contains("text-anchor=\"start\"") && fsvg.contains("LeftTitle"));
+        assert!(fsvg.contains("text-anchor=\"middle\"") && fsvg.contains("CenterTitle"));
+        assert!(fsvg.contains("text-anchor=\"end\"") && fsvg.contains("RightTitle"));
+
+        // Hidden axes title honors TitleAlign::Left too.
+        let mut hidden_ax = Axes::new();
+        hidden_ax.hide_axes(true).title("HiddenLeft").title_align(TitleAlign::Left);
+        hidden_ax.plot(&[0.0, 1.0], &[0.0, 1.0]);
+        let hsvg = hidden_ax.finish(240.0, 160.0);
+        assert!(hsvg.contains("text-anchor=\"start\"") && hsvg.contains("HiddenLeft"));
+
+        // C3: Multi-line tick labels on barh_grouped.
+        let mut bar_ax = Axes::new();
+        bar_ax.barh_grouped(
+            &["Short", "First line\nMuch wider second line"],
+            &[("A", &[1.0, 2.0], Color::new(0x11, 0x33, 0x55))],
+            BarLabelPos::Edge,
+            1,
+        );
+        let bsvg = bar_ax.finish(360.0, 220.0);
+        assert!(bsvg.contains("First line"));
+        assert!(bsvg.contains("Much wider second line"));
+        // Verify widest line widened the left margin compared to single short labels.
+        let mut short_ax = Axes::new();
+        short_ax.barh_grouped(&["A", "B"], &[("A", &[1.0, 2.0], Color::new(0x11, 0x33, 0x55))], BarLabelPos::Edge, 1);
+        let wide_rect = bar_ax.resolve_plot_rect(Rect::new(0.0, 0.0, 360.0, 220.0)).unwrap();
+        let short_rect = short_ax.resolve_plot_rect(Rect::new(0.0, 0.0, 360.0, 220.0)).unwrap();
+        assert!(wide_rect.left() > short_rect.left());
+
+        // C5: LinePlot::zorder places higher zorder after lower zorder; equal zorder keeps insertion order.
+        let mut zax = Axes::new();
+        zax.plot(&[0.0, 1.0], &[0.0, 1.0]).color(Color::new(0xaa, 0x00, 0x00)).zorder(5);
+        zax.plot(&[0.0, 1.0], &[1.0, 0.0]).color(Color::new(0x00, 0xaa, 0x00)).zorder(1);
+        let zsvg = zax.finish(240.0, 160.0);
+        let pos_red = zsvg.find("#aa0000").unwrap();
+        let pos_green = zsvg.find("#00aa00").unwrap();
+        assert!(pos_green < pos_red, "lower zorder must be emitted before higher zorder");
+
+        let mut eq1 = Axes::new();
+        eq1.plot(&[0.0, 1.0], &[0.0, 1.0]).color(Color::new(0x11, 0x22, 0x33));
+        eq1.plot(&[0.0, 1.0], &[1.0, 0.0]).color(Color::new(0x44, 0x55, 0x66));
+        let mut eq2 = Axes::new();
+        eq2.plot(&[0.0, 1.0], &[0.0, 1.0]).color(Color::new(0x11, 0x22, 0x33)).zorder(0);
+        eq2.plot(&[0.0, 1.0], &[1.0, 0.0]).color(Color::new(0x44, 0x55, 0x66)).zorder(0);
+        assert_eq!(eq1.finish(240.0, 160.0), eq2.finish(240.0, 160.0));
+
+        // C6: InsetSpec::connector_corners emits connectors for explicit corners.
+        for (c1, c2) in [(Corner::LowerLeft, Corner::LowerRight), (Corner::UpperLeft, Corner::UpperRight)] {
+            let mut iax = Axes::new();
+            iax.xlim(0.0, 10.0).ylim(0.0, 10.0);
+            iax.plot(&[0.0, 10.0], &[0.0, 10.0]);
+            let inset = iax.inset(0.5, 0.5, 0.4, 0.4);
+            inset.connector_corners(c1, c2);
+            inset.axes_mut().xlim(1.0, 3.0).ylim(1.0, 3.0).plot(&[1.0, 3.0], &[1.0, 3.0]);
+            let isvg = iax.finish(320.0, 220.0);
+            assert!(isvg.contains("<rect "));
+            assert!(isvg.matches("<line ").count() >= 2);
+        }
     }
 }

@@ -82,6 +82,9 @@ pub struct ContourPlot {
     pub(crate) colorbar_scientific: bool,
     pub(crate) show_mesh: bool,
     pub(crate) mesh_stroke: Stroke,
+    pub(crate) z_range: Option<(f64, f64)>,
+    pub(crate) refine_factor: usize,
+    pub(crate) flat_cells: bool,
 }
 
 impl ContourPlot {
@@ -126,6 +129,9 @@ impl ContourPlot {
             colorbar_scientific: false,
             show_mesh: false,
             mesh_stroke: Stroke::hairline().with_color(GRAY_MID).with_width(0.45),
+            z_range: None,
+            refine_factor: 1,
+            flat_cells: false,
         }
     }
 
@@ -138,6 +144,34 @@ impl ContourPlot {
     /// Sets the target number of automatic contour levels (default `10`).
     pub fn num_levels(&mut self, count: usize) -> &mut Self {
         self.num_levels = count.clamp(2, 40);
+        self
+    }
+
+    /// Sets an explicit scalar range `[vmin, vmax]` for uniform contour bands and colorbars.
+    ///
+    /// Non-finite inputs or `vmax <= vmin` are ignored.
+    pub fn z_range(&mut self, vmin: f64, vmax: f64) -> &mut Self {
+        if vmin.is_finite() && vmax.is_finite() && vmax > vmin {
+            self.z_range = Some((vmin, vmax));
+        }
+        self
+    }
+
+    /// Subdivides each grid cell or triangle by `k` along each edge (clamped to `1..=8`, default `1`).
+    ///
+    /// The banded vector render of the refined piecewise-linear interpolant converges to a
+    /// Gouraud-shaded surface with color error `O(1/k)` without inventing new curvature.
+    /// Triangulation wireframes drawn by [`Self::show_mesh`] keep the original unrefined edges.
+    pub fn refine(&mut self, k: usize) -> &mut Self {
+        self.refine_factor = k.clamp(1, 8);
+        self
+    }
+
+    /// Fills each triangle with a single flat color sampled at its mean scalar value when `true`.
+    ///
+    /// Skips iso-band clipping and iso-lines, trading band smoothness for smaller SVG size.
+    pub fn flat_cells(&mut self, flag: bool) -> &mut Self {
+        self.flat_cells = flag;
         self
     }
 
@@ -464,18 +498,25 @@ impl ContourPlot {
         crate::plot::ticks::format_value_labels(&clean, scientific)
     }
 
+    /// Returns the effective scalar range (`z_range` when set, otherwise the data `z_bounds`).
+    fn effective_z_bounds(&self) -> Option<(f64, f64)> {
+        self.z_range.or_else(|| self.z_bounds())
+    }
+
     /// Computes shared contour levels across multiple contour panels (for [`Figure::shared_colorbar`](crate::Figure::shared_colorbar)).
     ///
     /// The first contour in panel order that sets explicit levels provides the shared list. Without
-    /// explicit levels, the list is computed over the union of all scalar bounds.
+    /// explicit levels, the list is computed over the union of all effective scalar bounds (using
+    /// uniform levels when any contour specifies [`Self::z_range`]).
     pub(crate) fn unified_levels(primary: &Self, all: &[&Self]) -> Vec<f64> {
         if let Some(contour) = all.iter().find(|c| c.has_explicit_levels()) {
             return contour.resolved_levels();
         }
+        let any_z_range = all.iter().any(|c| c.z_range.is_some());
         let mut zlo = f64::INFINITY;
         let mut zhi = f64::NEG_INFINITY;
         for c in all {
-            if let Some((a, b)) = c.z_bounds() {
+            if let Some((a, b)) = c.effective_z_bounds() {
                 zlo = zlo.min(a);
                 zhi = zhi.max(b);
             }
@@ -483,7 +524,11 @@ impl ContourPlot {
         if !zlo.is_finite() || !zhi.is_finite() || zhi <= zlo {
             return primary.resolved_levels();
         }
-        nice_levels(zlo, zhi, primary.num_levels)
+        if any_z_range {
+            uniform_levels(zlo, zhi, primary.num_levels)
+        } else {
+            nice_levels(zlo, zhi, primary.num_levels)
+        }
     }
 
     /// Resolves sorted, strictly increasing contour levels.
@@ -498,6 +543,9 @@ impl ContourPlot {
             }
             return lv;
         }
+        if let Some((vmin, vmax)) = self.z_range {
+            return uniform_levels(vmin, vmax, self.num_levels);
+        }
         let Some((zlo, zhi)) = self.z_bounds() else {
             return Vec::new();
         };
@@ -510,53 +558,19 @@ impl ContourPlot {
 
     /// Builds the unified list of triangles `(x, y, z)` representing this scalar field.
     fn triangles(&self) -> Vec<[Vert; 3]> {
+        let k = self.refine_factor;
         match &self.source {
             ContourSource::Grid { xs, ys, zs } => {
-                let nx = xs.len();
-                let ny = ys.len();
-                let Some(n_pts) = nx.checked_mul(ny) else {
-                    return Vec::new();
-                };
-                if nx < 2 || ny < 2 || zs.len() < n_pts {
-                    return Vec::new();
+                if k <= 1 {
+                    return grid_to_triangles(xs, ys, zs);
                 }
-                let Some(n_tris) = (nx - 1).checked_mul(ny - 1).and_then(|c| c.checked_mul(4)) else {
-                    return Vec::new();
-                };
-                let mut tris = Vec::with_capacity(n_tris);
-                for iy in 0..(ny - 1) {
-                    let y0 = ys[iy];
-                    let y1 = ys[iy + 1];
-                    for ix in 0..(nx - 1) {
-                        let x0 = xs[ix];
-                        let x1 = xs[ix + 1];
-                        let z0 = zs[iy * nx + ix];
-                        let z1 = zs[iy * nx + ix + 1];
-                        let z2 = zs[(iy + 1) * nx + ix + 1];
-                        let z3 = zs[(iy + 1) * nx + ix];
-                        if ![x0, x1, y0, y1, z0, z1, z2, z3].iter().all(|v| v.is_finite()) {
-                            continue;
-                        }
-                        let v0 = Vert { x: x0, y: y0, z: z0 };
-                        let v1 = Vert { x: x1, y: y0, z: z1 };
-                        let v2 = Vert { x: x1, y: y1, z: z2 };
-                        let v3 = Vert { x: x0, y: y1, z: z3 };
-                        let vc = Vert {
-                            x: 0.5 * (x0 + x1),
-                            y: 0.5 * (y0 + y1),
-                            z: 0.25 * (z0 + z1 + z2 + z3),
-                        };
-                        tris.push([v0, v1, vc]);
-                        tris.push([v1, v2, vc]);
-                        tris.push([v2, v3, vc]);
-                        tris.push([v3, v0, vc]);
-                    }
-                }
-                tris
+                let (rxs, rys, rzs) = refine_grid(xs, ys, zs, k);
+                grid_to_triangles(&rxs, &rys, &rzs)
             }
             ContourSource::Tri { xs, ys, zs, triangles } => {
                 let n = xs.len().min(ys.len()).min(zs.len());
-                let mut tris = Vec::with_capacity(triangles.len());
+                let cap = triangles.len().saturating_mul(k * k);
+                let mut tris = Vec::with_capacity(cap);
                 for &[i0, i1, i2] in triangles {
                     if i0 >= n || i1 >= n || i2 >= n {
                         continue;
@@ -577,7 +591,11 @@ impl ContourPlot {
                         z: zs[i2],
                     };
                     if v0.is_finite() && v1.is_finite() && v2.is_finite() {
-                        tris.push([v0, v1, v2]);
+                        if k <= 1 {
+                            tris.push([v0, v1, v2]);
+                        } else {
+                            subdivide_triangle([v0, v1, v2], k, &mut tris);
+                        }
                     }
                 }
                 tris
@@ -740,8 +758,31 @@ impl ContourPlot {
             return;
         }
 
-        // 1. Filled iso-bands (one compound `<path>` per band for compact, fast-rendering SVGs).
-        if self.filled && !self.has_explicit_levels() && levels.len() < 2 && self.is_constant_field() {
+        // 1. Filled iso-bands (or flat per-triangle cells).
+        if self.flat_cells {
+            if self.filled {
+                let (zlo, zhi) = if levels.len() >= 2 {
+                    (levels[0], levels[levels.len() - 1])
+                } else {
+                    self.effective_z_bounds().unwrap_or((0.0, 1.0))
+                };
+                for tri in &tris {
+                    let pts: Vec<Pt> = tri.iter().filter_map(|v| map.to_px(v.x, v.y)).collect();
+                    if pts.len() == 3 {
+                        let z_mean = (tri[0].z + tri[1].z + tri[2].z) / 3.0;
+                        let t = if zhi > zlo {
+                            ((z_mean - zlo) / (zhi - zlo)).clamp(0.0, 1.0)
+                        } else {
+                            0.5
+                        };
+                        let color = self.colormap.sample(t);
+                        let fill = Some(color.fill_alpha(self.fill_alpha));
+                        let seam = Stroke::hairline().with_color(color).with_width(0.35).with_opacity(self.fill_alpha);
+                        canvas.polygon(&pts, &seam, fill);
+                    }
+                }
+            }
+        } else if self.filled && !self.has_explicit_levels() && levels.len() < 2 && self.is_constant_field() {
             self.render_constant_band(canvas, map, &tris);
         } else if self.filled && levels.len() >= 2 {
             let n_bands = levels.len() - 1;
@@ -752,11 +793,12 @@ impl ContourPlot {
                 let fill = Some(color.fill_alpha(self.fill_alpha));
                 // A subtle matching micro-stroke eliminates SVG anti-aliasing seams between adjacent cells.
                 let seam = Stroke::hairline().with_color(color).with_width(0.35).with_opacity(self.fill_alpha);
+                let is_bottom_band = band == 0;
                 let is_top_band = band + 1 == n_bands;
                 let mut pb = PathBuilder::new();
                 let mut has_poly = false;
                 for tri in &tris {
-                    if let Some(poly) = clip_triangle_band(tri, lo, hi, is_top_band) {
+                    if let Some(poly) = clip_triangle_band(tri, lo, hi, is_bottom_band, is_top_band) {
                         let pts: Vec<Pt> = poly.iter().filter_map(|v| map.to_px(v.x, v.y)).collect();
                         if pts.len() >= 3 {
                             pb.move_to(pts[0]);
@@ -796,9 +838,9 @@ impl ContourPlot {
             }
         }
 
-        // 3. Iso-contour lines + optional inline labels.
+        // 3. Iso-contour lines + optional inline labels (skipped in flat-cell mode).
         let mut label_anchors: Vec<(Pt, String)> = Vec::new();
-        if self.lines {
+        if self.lines && !self.flat_cells {
             let tol = contour_chain_tol(map);
             let level_labels = format_levels(levels, 0.0);
             for (level_idx, &level) in levels.iter().enumerate() {
@@ -1151,23 +1193,162 @@ impl Vert {
     }
 }
 
-/// Clips triangle `tri` to the scalar interval `lo <= z <= hi`.
-fn clip_triangle_band(tri: &[Vert; 3], lo: f64, hi: f64, is_top_band: bool) -> Option<Vec<Vert>> {
+/// Generates `count` uniform contour levels spanning `[vmin, vmax]` with exact endpoints.
+fn uniform_levels(vmin: f64, vmax: f64, count: usize) -> Vec<f64> {
+    let n = count.max(2);
+    let step = (vmax - vmin) / (n - 1) as f64;
+    (0..n).map(|i| if i + 1 == n { vmax } else { vmin + i as f64 * step }).collect()
+}
+
+/// Decomposes a rectilinear grid into 4 triangles per cell around each cell's bilinear midpoint.
+fn grid_to_triangles(xs: &[f64], ys: &[f64], zs: &[f64]) -> Vec<[Vert; 3]> {
+    let nx = xs.len();
+    let ny = ys.len();
+    let Some(n_pts) = nx.checked_mul(ny) else {
+        return Vec::new();
+    };
+    if nx < 2 || ny < 2 || zs.len() < n_pts {
+        return Vec::new();
+    }
+    let Some(n_tris) = (nx - 1).checked_mul(ny - 1).and_then(|c| c.checked_mul(4)) else {
+        return Vec::new();
+    };
+    let mut tris = Vec::with_capacity(n_tris);
+    for iy in 0..(ny - 1) {
+        let y0 = ys[iy];
+        let y1 = ys[iy + 1];
+        for ix in 0..(nx - 1) {
+            let x0 = xs[ix];
+            let x1 = xs[ix + 1];
+            let z0 = zs[iy * nx + ix];
+            let z1 = zs[iy * nx + ix + 1];
+            let z2 = zs[(iy + 1) * nx + ix + 1];
+            let z3 = zs[(iy + 1) * nx + ix];
+            if ![x0, x1, y0, y1, z0, z1, z2, z3].iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let v0 = Vert { x: x0, y: y0, z: z0 };
+            let v1 = Vert { x: x1, y: y0, z: z1 };
+            let v2 = Vert { x: x1, y: y1, z: z2 };
+            let v3 = Vert { x: x0, y: y1, z: z3 };
+            let vc = Vert {
+                x: 0.5 * (x0 + x1),
+                y: 0.5 * (y0 + y1),
+                z: 0.25 * (z0 + z1 + z2 + z3),
+            };
+            tris.push([v0, v1, vc]);
+            tris.push([v1, v2, vc]);
+            tris.push([v2, v3, vc]);
+            tris.push([v3, v0, vc]);
+        }
+    }
+    tris
+}
+
+/// Refines a rectilinear grid by factor `k` per cell using bilinear interpolation.
+fn refine_grid(xs: &[f64], ys: &[f64], zs: &[f64], k: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let nx = xs.len();
+    let ny = ys.len();
+    if nx < 2 || ny < 2 || zs.len() < nx.saturating_mul(ny) {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let rnx = k * (nx - 1) + 1;
+    let rny = k * (ny - 1) + 1;
+    let mut rxs = Vec::with_capacity(rnx);
+    for ix in 0..(nx - 1) {
+        let x0 = xs[ix];
+        let x1 = xs[ix + 1];
+        for s in 0..k {
+            rxs.push(x0 + (x1 - x0) * (s as f64 / k as f64));
+        }
+    }
+    rxs.push(xs[nx - 1]);
+
+    let mut rys = Vec::with_capacity(rny);
+    for iy in 0..(ny - 1) {
+        let y0 = ys[iy];
+        let y1 = ys[iy + 1];
+        for s in 0..k {
+            rys.push(y0 + (y1 - y0) * (s as f64 / k as f64));
+        }
+    }
+    rys.push(ys[ny - 1]);
+
+    let mut rzs = vec![0.0; rnx * rny];
+    for iy in 0..(ny - 1) {
+        for ix in 0..(nx - 1) {
+            let z00 = zs[iy * nx + ix];
+            let z10 = zs[iy * nx + ix + 1];
+            let z01 = zs[(iy + 1) * nx + ix];
+            let z11 = zs[(iy + 1) * nx + ix + 1];
+            let sy_end = if iy + 2 == ny { k + 1 } else { k };
+            let sx_end = if ix + 2 == nx { k + 1 } else { k };
+            for sy in 0..sy_end {
+                let v = sy as f64 / k as f64;
+                let riy = iy * k + sy;
+                for sx in 0..sx_end {
+                    let u = sx as f64 / k as f64;
+                    let rix = ix * k + sx;
+                    let z = (1.0 - u) * (1.0 - v) * z00 + u * (1.0 - v) * z10 + (1.0 - u) * v * z01 + u * v * z11;
+                    rzs[riy * rnx + rix] = z;
+                }
+            }
+        }
+    }
+    (rxs, rys, rzs)
+}
+
+/// Subdivides `tri` into `k * k` congruent subtriangles by uniform barycentric interpolation.
+fn subdivide_triangle(tri: [Vert; 3], k: usize, out: &mut Vec<[Vert; 3]>) {
+    let [v0, v1, v2] = tri;
+    let kf = k as f64;
+    let pt = |i: usize, j: usize| -> Vert {
+        let w1 = i as f64 / kf;
+        let w2 = j as f64 / kf;
+        let w0 = 1.0 - w1 - w2;
+        Vert {
+            x: w0 * v0.x + w1 * v1.x + w2 * v2.x,
+            y: w0 * v0.y + w1 * v1.y + w2 * v2.y,
+            z: w0 * v0.z + w1 * v1.z + w2 * v2.z,
+        }
+    };
+    for i in 0..k {
+        for j in 0..(k - i) {
+            out.push([pt(i, j), pt(i + 1, j), pt(i, j + 1)]);
+            if i + j + 1 < k {
+                out.push([pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1)]);
+            }
+        }
+    }
+}
+
+/// Clips triangle `tri` to the scalar interval `lo <= z <= hi`, clamping out-of-range values
+/// into the bottom band (`is_bottom_band`) or top band (`is_top_band`).
+fn clip_triangle_band(tri: &[Vert; 3], lo: f64, hi: f64, is_bottom_band: bool, is_top_band: bool) -> Option<Vec<Vert>> {
     let zmin = tri[0].z.min(tri[1].z).min(tri[2].z);
     let zmax = tri[0].z.max(tri[1].z).max(tri[2].z);
     let flat_tol = (hi - lo).abs() * 1e-12;
     if (zmax - zmin).abs() <= flat_tol {
-        let in_band = (zmin >= lo && zmin < hi) || (is_top_band && zmin >= lo && zmin <= hi);
+        let in_band = (zmin >= lo || is_bottom_band) && (zmin < hi || is_top_band);
         return in_band.then(|| tri.to_vec());
     }
-    if zmax <= lo || zmin >= hi {
+    if (!is_bottom_band && zmax <= lo) || (!is_top_band && zmin >= hi) {
         return None;
     }
-    let clipped_lo = clip_poly_halfspace(tri, |v| v.z - lo);
-    if clipped_lo.len() < 3 {
-        return None;
-    }
-    let clipped = clip_poly_halfspace(&clipped_lo, |v| hi - v.z);
+    let clipped_lo = if is_bottom_band {
+        tri.to_vec()
+    } else {
+        let c = clip_poly_halfspace(tri, |v| v.z - lo);
+        if c.len() < 3 {
+            return None;
+        }
+        c
+    };
+    let clipped = if is_top_band {
+        clipped_lo
+    } else {
+        clip_poly_halfspace(&clipped_lo, |v| hi - v.z)
+    };
     if clipped.len() >= 3 {
         Some(clipped)
     } else {
@@ -1683,16 +1864,16 @@ mod tests {
             &[[0, 1, 2], [0, 2, 3]],
         );
         assert_eq!(tri_cp.triangles().len(), 2);
-        let band = clip_triangle_band(&tri_cp.triangles()[0], 0.5, 1.5, false);
+        let band = clip_triangle_band(&tri_cp.triangles()[0], 0.5, 1.5, false, false);
         assert!(band.is_some());
         let flat = [
             Vert { x: 0.0, y: 0.0, z: 0.0 },
             Vert { x: 1.0, y: 0.0, z: 0.0 },
             Vert { x: 0.5, y: 1.0, z: 0.0 },
         ];
-        assert!(clip_triangle_band(&flat, -0.5, 0.0, false).is_none());
-        assert!(clip_triangle_band(&flat, 0.0, 0.5, false).is_some());
-        assert!(clip_triangle_band(&flat, -0.5, 0.0, true).is_some());
+        assert!(clip_triangle_band(&flat, -0.5, 0.0, false, false).is_none());
+        assert!(clip_triangle_band(&flat, 0.0, 0.5, false, false).is_some());
+        assert!(clip_triangle_band(&flat, -0.5, 0.0, false, true).is_some());
 
         // Exercise degenerate contour helpers directly.
         let mut no_cb = ContourPlot::from_grid(&[], &[], &[]);
@@ -1944,5 +2125,117 @@ mod tests {
         selected.selected_level(99.0);
         selected.render_field(&mut canvas, &map, Some(&[0.5, 1.5]));
         assert!(canvas.finish().starts_with("<svg "));
+    }
+
+    #[test]
+    fn z_range_clamping_refine_and_flat_cells() {
+        use crate::plot::Figure;
+
+        // Degenerate z_range is ignored.
+        let mut deg = ContourPlot::from_grid(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 0.5, 0.5, 1.0]);
+        deg.z_range(1.0, 1.0).z_range(f64::NAN, 2.0);
+        assert!(deg.z_range.is_none());
+
+        // Two grids with different maxima share identical colors under z_range(0, 0.02).
+        let mut fig = Figure::new(480.0, 220.0);
+        fig.grid(1, 2).shared_colorbar(ColorbarPos::Right);
+        fig.axes(0, 0)
+            .contour(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 0.005, 0.005, 0.01])
+            .colormap(Colormap::YlOrRd)
+            .z_range(0.0, 0.02)
+            .num_levels(5)
+            .lines(false);
+        fig.axes(0, 1)
+            .contour(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 0.01, 0.01, 0.02])
+            .colormap(Colormap::YlOrRd)
+            .z_range(0.0, 0.02)
+            .num_levels(5)
+            .lines(false);
+        let shared_svg = fig.finish();
+        assert!(shared_svg.contains("0.02"));
+
+        // Bottom and top clamping leave no missing polygons for out-of-range fields.
+        let mut lo_field = ContourPlot::from_grid(&[0.0, 1.0], &[0.0, 1.0], &[-0.5, -0.2, -0.2, 0.5]);
+        lo_field.z_range(0.0, 1.0).num_levels(5).lines(false);
+        let mut hi_field = ContourPlot::from_grid(&[0.0, 1.0], &[0.0, 1.0], &[0.5, 1.2, 1.2, 1.5]);
+        hi_field.z_range(0.0, 1.0).num_levels(5).lines(false);
+        let mut ax_lo = Axes::new();
+        ax_lo
+            .contour(&[0.0, 1.0], &[0.0, 1.0], &[-0.5, -0.2, -0.2, 0.5])
+            .z_range(0.0, 1.0)
+            .num_levels(5)
+            .lines(false);
+        let mut ax_hi = Axes::new();
+        ax_hi
+            .contour(&[0.0, 1.0], &[0.0, 1.0], &[0.5, 1.2, 1.2, 1.5])
+            .z_range(0.0, 1.0)
+            .num_levels(5)
+            .lines(false);
+        assert!(ax_lo.finish(200.0, 160.0).contains("<path "));
+        assert!(ax_hi.finish(200.0, 160.0).contains("<path "));
+
+        // Refine: k=1 matches unrefined; triangle count scales by k^2; linear field is exact; mesh edges unchanged.
+        let xs = [0.0, 1.0, 0.0];
+        let ys = [0.0, 0.0, 1.0];
+        let zs = [1.0, 3.0, 4.0]; // z = 1 + 2x + 3y
+        let tris = [[0, 1, 2]];
+        let base_tri = ContourPlot::from_tri(&xs, &ys, &zs, &tris);
+        let mut ref_tri = base_tri.clone();
+        ref_tri.refine(3).show_mesh(true);
+        let sub = ref_tri.triangles();
+        assert_eq!(sub.len(), 9);
+        for t in &sub {
+            for v in t {
+                let exact = 1.0 + 2.0 * v.x + 3.0 * v.y;
+                assert!((v.z - exact).abs() < 1e-12);
+            }
+        }
+        // Grid refinement scales triangle count by k^2 and reproduces linear fields.
+        let gxs = [0.0, 2.0];
+        let gys = [0.0, 3.0];
+        let gzs = [1.0, 5.0, 10.0, 14.0]; // z = 1 + 2x + 3y
+        let base_grid = ContourPlot::from_grid(&gxs, &gys, &gzs);
+        let mut ref_grid = base_grid.clone();
+        ref_grid.refine(2);
+        assert_eq!(ref_grid.triangles().len(), base_grid.triangles().len() * 4);
+        for t in &ref_grid.triangles() {
+            for v in t {
+                let exact = 1.0 + 2.0 * v.x + 3.0 * v.y;
+                assert!((v.z - exact).abs() < 1e-12);
+            }
+        }
+        // Mesh edge count on refined triangulation equals the original 3 edges.
+        let mut ax_mesh = Axes::new();
+        ax_mesh
+            .contour_tri(&xs, &ys, &zs, &tris)
+            .refine(3)
+            .show_mesh(true)
+            .lines(false)
+            .filled(false)
+            .colorbar(false);
+        let mesh_svg = ax_mesh.finish(200.0, 160.0);
+        // 3 mesh edges (plus frame/ticks). Compare against refine(1): must be identical.
+        let mut ax_mesh1 = Axes::new();
+        ax_mesh1
+            .contour_tri(&xs, &ys, &zs, &tris)
+            .refine(1)
+            .show_mesh(true)
+            .lines(false)
+            .filled(false)
+            .colorbar(false);
+        assert_eq!(mesh_svg, ax_mesh1.finish(200.0, 160.0));
+
+        // Flat cells: polygon count equals triangle count and color equals mean-value sample.
+        let mut ax_flat = Axes::new();
+        ax_flat
+            .contour_tri(&xs, &ys, &[0.0, 0.5, 1.0], &tris)
+            .colormap(Colormap::YlOrRd)
+            .z_range(0.0, 1.0)
+            .flat_cells(true)
+            .colorbar(false);
+        let flat_svg = ax_flat.finish(200.0, 160.0);
+        assert_eq!(flat_svg.matches("<polygon ").count(), 1);
+        let expected_hex = Colormap::YlOrRd.sample(0.5).to_hex();
+        assert!(flat_svg.contains(&expected_hex));
     }
 }

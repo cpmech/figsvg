@@ -5,8 +5,32 @@ use crate::geom::{Pt, Rect};
 use crate::math::estimate_rich_width;
 use crate::style::{Color, Fill, MarkerStyle, Stroke, GRAY_MID, TICK_PX};
 
-/// Placement of a plot legend relative to the axes frame.
+/// Corner or edge of a legend box anchored to a [`LegendPos::Fractional`] point.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxAnchor {
+    /// Lower-left corner of the legend box.
+    LowerLeft,
+    /// Lower-center edge of the legend box.
+    LowerCenter,
+    /// Lower-right corner of the legend box.
+    LowerRight,
+    /// Center-left edge of the legend box.
+    CenterLeft,
+    /// Center of the legend box.
+    #[default]
+    Center,
+    /// Center-right edge of the legend box.
+    CenterRight,
+    /// Upper-left corner of the legend box.
+    UpperLeft,
+    /// Upper-center edge of the legend box.
+    UpperCenter,
+    /// Upper-right corner of the legend box.
+    UpperRight,
+}
+
+/// Placement of a plot legend relative to the axes frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum LegendPos {
     /// Automatically picks the inside position with the least overlap against plotted data.
     #[default]
@@ -15,14 +39,28 @@ pub enum LegendPos {
     UpperRight,
     /// Upper-left corner inside the axes frame.
     UpperLeft,
+    /// Upper-center edge inside the axes frame.
+    UpperCenter,
     /// Lower-right corner inside the axes frame.
     LowerRight,
     /// Lower-left corner inside the axes frame.
     LowerLeft,
+    /// Lower-center edge inside the axes frame.
+    LowerCenter,
     /// Vertically centered on the right inside the axes frame.
     CenterRight,
     /// Vertically centered on the left inside the axes frame.
     CenterLeft,
+    /// Positioned at normalized axes-fraction coordinates `(u, v)` (where `(0, 0)` is lower-left
+    /// and `(1, 1)` is upper-right; values outside `[0, 1]` are allowed). Never reserves outer margin.
+    Fractional {
+        /// Horizontal axes fraction (`0.0` = left spine, `1.0` = right spine).
+        u: f64,
+        /// Vertical axes fraction (`0.0` = bottom spine, `1.0` = top spine).
+        v: f64,
+        /// Which corner or edge of the legend box sits at `(u, v)`.
+        anchor: BoxAnchor,
+    },
     /// Centered above the axes frame (below the title, if any).
     OutsideTop,
     /// Centered below the x-axis label.
@@ -286,6 +324,12 @@ impl Legend {
                     layout.height,
                 ),
                 LegendPos::UpperLeft => Rect::new(plot_rect.left() + inset, plot_rect.top() + inset, layout.width, layout.height),
+                LegendPos::UpperCenter => Rect::new(
+                    plot_rect.center()[0] - layout.width * 0.5,
+                    plot_rect.top() + inset,
+                    layout.width,
+                    layout.height,
+                ),
                 LegendPos::LowerRight => Rect::new(
                     plot_rect.right() - inset - layout.width,
                     plot_rect.bottom() - inset - layout.height,
@@ -294,6 +338,12 @@ impl Legend {
                 ),
                 LegendPos::LowerLeft => Rect::new(
                     plot_rect.left() + inset,
+                    plot_rect.bottom() - inset - layout.height,
+                    layout.width,
+                    layout.height,
+                ),
+                LegendPos::LowerCenter => Rect::new(
+                    plot_rect.center()[0] - layout.width * 0.5,
                     plot_rect.bottom() - inset - layout.height,
                     layout.width,
                     layout.height,
@@ -310,6 +360,23 @@ impl Legend {
                     layout.width,
                     layout.height,
                 ),
+                LegendPos::Fractional { u, v, anchor } => {
+                    let uu = if u.is_finite() { u } else { 0.5 };
+                    let vv = if v.is_finite() { v } else { 0.5 };
+                    let ax_x = plot_rect.left() + uu * plot_rect.width;
+                    let ax_y = plot_rect.bottom() - vv * plot_rect.height;
+                    let x = match anchor {
+                        BoxAnchor::LowerLeft | BoxAnchor::CenterLeft | BoxAnchor::UpperLeft => ax_x,
+                        BoxAnchor::LowerCenter | BoxAnchor::Center | BoxAnchor::UpperCenter => ax_x - layout.width * 0.5,
+                        BoxAnchor::LowerRight | BoxAnchor::CenterRight | BoxAnchor::UpperRight => ax_x - layout.width,
+                    };
+                    let y = match anchor {
+                        BoxAnchor::UpperLeft | BoxAnchor::UpperCenter | BoxAnchor::UpperRight => ax_y,
+                        BoxAnchor::CenterLeft | BoxAnchor::Center | BoxAnchor::CenterRight => ax_y - layout.height * 0.5,
+                        BoxAnchor::LowerLeft | BoxAnchor::LowerCenter | BoxAnchor::LowerRight => ax_y - layout.height,
+                    };
+                    Rect::new(x, y, layout.width, layout.height)
+                }
                 LegendPos::OutsideTop => Rect::new(plot_rect.center()[0] - layout.width * 0.5, outside_anchor_y, layout.width, layout.height),
                 LegendPos::OutsideBottom => Rect::new(plot_rect.center()[0] - layout.width * 0.5, outside_anchor_y, layout.width, layout.height),
                 LegendPos::OutsideRight => Rect::new(plot_rect.right() + 8.0, plot_rect.top(), layout.width, layout.height),
@@ -434,5 +501,67 @@ mod tests {
         let lay = def.layout(&entries, plot_rect.width);
         let placed = def.place_rect(&lay, plot_rect, &occupied, 0.0);
         assert!(placed.width > 0.0);
+    }
+
+    #[test]
+    fn lower_center_upper_center_fractional_and_outside_right_placement() {
+        let entries = vec![LegendEntry {
+            label: "series".to_string(),
+            swatch: LegendSwatch::Line {
+                stroke: Stroke::curve(STEEL_BLUE),
+                marker: None,
+            },
+        }];
+        let plot_rect = Rect::new(40.0, 20.0, 200.0, 100.0);
+        let mut leg = Legend::new();
+        let lay = leg.layout(&entries, plot_rect.width);
+
+        leg.pos(LegendPos::UpperCenter);
+        let uc = leg.place_rect(&lay, plot_rect, &[], 0.0);
+        assert!((uc.center()[0] - plot_rect.center()[0]).abs() < 1e-9);
+        assert!((uc.top() - (plot_rect.top() + 6.0)).abs() < 1e-9);
+
+        leg.pos(LegendPos::LowerCenter);
+        let lc = leg.place_rect(&lay, plot_rect, &[], 0.0);
+        assert!((lc.center()[0] - plot_rect.center()[0]).abs() < 1e-9);
+        assert!((lc.bottom() - (plot_rect.bottom() - 6.0)).abs() < 1e-9);
+
+        // Fractional anchor arithmetic across all 9 BoxAnchor variants.
+        assert!(!LegendPos::Fractional {
+            u: 0.5,
+            v: 0.02,
+            anchor: BoxAnchor::LowerCenter,
+        }
+        .is_outside());
+        for anchor in [
+            BoxAnchor::LowerLeft,
+            BoxAnchor::LowerCenter,
+            BoxAnchor::LowerRight,
+            BoxAnchor::CenterLeft,
+            BoxAnchor::Center,
+            BoxAnchor::CenterRight,
+            BoxAnchor::UpperLeft,
+            BoxAnchor::UpperCenter,
+            BoxAnchor::UpperRight,
+        ] {
+            leg.pos(LegendPos::Fractional { u: 0.5, v: 0.5, anchor });
+            let r = leg.place_rect(&lay, plot_rect, &[], 0.0);
+            assert_eq!(r.width, lay.width);
+            assert_eq!(r.height, lay.height);
+        }
+        leg.pos(LegendPos::Fractional {
+            u: 0.5,
+            v: 0.0,
+            anchor: BoxAnchor::LowerCenter,
+        });
+        let fr = leg.place_rect(&lay, plot_rect, &[], 0.0);
+        assert!((fr.center()[0] - plot_rect.center()[0]).abs() < 1e-9);
+        assert!((fr.bottom() - plot_rect.bottom()).abs() < 1e-9);
+
+        // OutsideRight regression: stays right of plot_rect.
+        assert!(LegendPos::OutsideRight.is_outside());
+        leg.pos(LegendPos::OutsideRight);
+        let or = leg.place_rect(&lay, plot_rect, &[], 0.0);
+        assert!((or.left() - (plot_rect.right() + 8.0)).abs() < 1e-9);
     }
 }

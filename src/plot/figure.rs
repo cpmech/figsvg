@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::canvas::{Anchor, Canvas};
 use crate::geom::Rect;
-use crate::plot::axes::{Axes, RenderOptions};
+use crate::plot::axes::{Axes, RenderOptions, TitleAlign};
 use crate::plot::contour::{ColorbarPos, ContourPlot};
 use crate::plot::ticks::Scale;
 use crate::style::{Color, PANEL_LETTER_PX};
@@ -37,6 +37,7 @@ pub struct Figure {
     title: String,
     title_font_size: f64,
     title_x: f64,
+    title_align: TitleAlign,
     panel_letters: bool,
     align_labels: bool,
     share_x: bool,
@@ -63,6 +64,7 @@ impl Figure {
             title: String::new(),
             title_font_size: PANEL_LETTER_PX + 1.0,
             title_x: 0.5,
+            title_align: TitleAlign::Center,
             panel_letters: false,
             align_labels: false,
             share_x: false,
@@ -80,6 +82,12 @@ impl Figure {
     pub fn grid(&mut self, rows: usize, cols: usize) -> &mut Self {
         self.rows = rows.clamp(1, MAX_GRID_DIM);
         self.cols = cols.clamp(1, MAX_GRID_DIM);
+        self
+    }
+
+    /// Sets the default panel [`TitleAlign`] for panels that did not set their own alignment.
+    pub fn title_align(&mut self, align: TitleAlign) -> &mut Self {
+        self.title_align = align;
         self
     }
 
@@ -358,8 +366,8 @@ impl Figure {
                 if members.len() < 2 {
                     continue;
                 }
-                let scale = members[0].x_scale();
-                if members.iter().any(|member| member.x_scale() != scale) {
+                let scale = members[0].current_x_scale();
+                if members.iter().any(|member| member.current_x_scale() != scale) {
                     continue;
                 }
                 col_xlim[c] = shared_group_limits(&members, scale, true);
@@ -382,8 +390,8 @@ impl Figure {
                 if members.len() < 2 {
                     continue;
                 }
-                let scale = members[0].y_scale();
-                if members.iter().any(|member| member.y_scale() != scale) {
+                let scale = members[0].current_y_scale();
+                if members.iter().any(|member| member.current_y_scale() != scale) {
                     continue;
                 }
                 row_ylim[r] = shared_group_limits(&members, scale, false);
@@ -427,6 +435,7 @@ impl Figure {
                 shared_xlim: if share_x_active { col_xlim[c0] } else { None },
                 shared_ylim: if share_y_active { row_ylim[r0] } else { None },
                 shared_contour_levels: shared_levels,
+                default_title_align: self.title_align,
             };
 
             slot.axes.render_to_with_options(canvas, panel_rect, opts);
@@ -515,7 +524,7 @@ fn shared_group_limits(members: &[&Axes], scale: Scale, horizontal: bool) -> Opt
         lo = lo.min(a);
         hi = hi.max(b);
     }
-    if lo.is_finite() && hi.is_finite() && hi > lo && (scale == Scale::Linear || lo > 0.0) {
+    if lo.is_finite() && hi.is_finite() && hi > lo && (scale != Scale::Log10 || lo > 0.0) {
         Some((lo, hi))
     } else {
         None

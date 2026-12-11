@@ -6,12 +6,14 @@ use std::f64::consts::PI;
 use std::path::Path;
 
 use figsvg::annotate;
-use figsvg::{linspace, Anchor, Color, Figure, LegendPos, Marker, RayEndpoint, Stroke, FOREST, GRAY_MID, PLUM, STEEL_BLUE, TERRACOTTA};
+use figsvg::{
+    linspace, Anchor, Color, Figure, LegendPos, Marker, RayEndpoint, Scale, Stroke, TitleAlign, FOREST, GRAY_MID, PLUM, STEEL_BLUE, TERRACOTTA,
+};
 
 fn main() -> std::io::Result<()> {
-    let mut fig = Figure::new(720.0, 520.0);
-    fig.grid(2, 2)
-        .title(r"figsvg v2.0 — Pure-Rust Publication Plots")
+    let mut fig = Figure::new(720.0, 720.0);
+    fig.grid(3, 2)
+        .title(r"figsvg v2.1 — Pure-Rust Publication Plots")
         .panel_letters(true)
         .gaps(14.0, 16.0)
         .padding(10.0)
@@ -43,6 +45,7 @@ fn main() -> std::io::Result<()> {
             .marker(Marker::Square)
             .marker_every(10);
         ax.title("Hardening response")
+            .title_align(TitleAlign::Left)
             .grid_and_labels(r"Axial strain $\varepsilon_{zz}$", r"Axial stress $\sigma_{zz}$ (kPa)")
             .open_frame()
             .legend(LegendPos::Best);
@@ -106,6 +109,7 @@ fn main() -> std::io::Result<()> {
             .ylim(-82.0, 82.0)
             .grid(true)
             .title("Octahedral deviatoric plane")
+            .title_align(TitleAlign::Right)
             .labels(r"$\sigma_x^*$", r"$\sigma_y^*$");
         ax.ray(0.0, 0.0, RayEndpoint::Slope(0.0)).color(GRAY_MID).dotted();
         ax.plot(&vm_x, &vm_y).color(STEEL_BLUE).label("von Mises");
@@ -131,6 +135,31 @@ fn main() -> std::io::Result<()> {
             }
         });
         ax.legend(LegendPos::OutsideTop).frame(false).font_size(8.5);
+    }
+
+    // (e) Symmetrical-log x-axis with linear region highlight (vspan) and left-aligned title.
+    {
+        let xs: [f64; 14] = [-0.2, -0.1, 0.0, 0.05, 0.1, 0.2, 0.5, 1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0];
+        let ys: Vec<f64> = xs.iter().map(|&x| (1.0 + x.abs()).ln() * if x < 0.0 { -1.0 } else { 1.0 }).collect();
+
+        let ax = fig.axes_span(2..3, 0..2);
+        ax.x_scale(Scale::Symlog {
+            linthresh: 0.2,
+            linscale: 1.15,
+        })
+        .xlim(-0.3, 1000.0)
+        .grid(true)
+        .title("Symmetrical-log scale with linear zone")
+        .title_align(TitleAlign::Left)
+        .labels(r"Control parameter $x$ (symlog)", r"Response $y$");
+        ax.vspan(-0.2, 0.2).fill(STEEL_BLUE.fill_alpha(0.14)).label(r"Linear zone $|x| \le 0.2$");
+        ax.vline(0.2).color(GRAY_MID).dashed();
+        ax.plot(&xs, &ys)
+            .color(TERRACOTTA)
+            .marker(Marker::FilledCross)
+            .zorder(3)
+            .label("Symlog response");
+        ax.legend(LegendPos::UpperLeft);
     }
 
     std::fs::create_dir_all("assets")?;

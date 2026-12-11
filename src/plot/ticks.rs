@@ -3,13 +3,61 @@
 use std::f64::consts::PI;
 
 /// Axis coordinate scaling.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Scale {
     /// Linear coordinate mapping.
     #[default]
     Linear,
     /// Base-10 logarithmic coordinate mapping (positive values only).
     Log10,
+    /// Symmetrical logarithmic coordinate mapping: linear inside `[-linthresh, linthresh]`,
+    /// base-10 logarithmic outside, with the linear interval stretched by `linscale`.
+    Symlog {
+        /// Half-width of the central linear region (must be finite and positive).
+        linthresh: f64,
+        /// Visual width of the linear region measured in decades (must be finite and positive).
+        linscale: f64,
+    },
+}
+
+impl Scale {
+    /// Returns whether this scale has valid finite parameters.
+    pub(crate) fn is_valid(self) -> bool {
+        match self {
+            Self::Linear | Self::Log10 => true,
+            Self::Symlog { linthresh, linscale } => linthresh.is_finite() && linthresh > 0.0 && linscale.is_finite() && linscale > 0.0,
+        }
+    }
+}
+
+/// Forward symmetrical-log transform matching base-10 `SymmetricalLogTransform`.
+pub(crate) fn symlog_forward(v: f64, linthresh: f64, linscale: f64) -> Option<f64> {
+    if !v.is_finite() || !linthresh.is_finite() || linthresh <= 0.0 || !linscale.is_finite() || linscale <= 0.0 {
+        return None;
+    }
+    let adj = linscale / (1.0 - 0.1);
+    let av = v.abs();
+    let out = if av <= linthresh {
+        v * adj
+    } else {
+        v.signum() * linthresh * (adj + (av / linthresh).log10())
+    };
+    out.is_finite().then_some(out)
+}
+
+/// Inverse of [`symlog_forward`].
+pub(crate) fn symlog_inverse(t: f64, linthresh: f64, linscale: f64) -> Option<f64> {
+    if !t.is_finite() || !linthresh.is_finite() || linthresh <= 0.0 || !linscale.is_finite() || linscale <= 0.0 {
+        return None;
+    }
+    let adj = linscale / (1.0 - 0.1);
+    let at = t.abs();
+    let out = if at <= linthresh * adj {
+        t / adj
+    } else {
+        t.signum() * linthresh * 10.0_f64.powf(at / linthresh - adj)
+    };
+    out.is_finite().then_some(out)
 }
 
 /// How ticks and tick labels are generated along an axis.
@@ -86,6 +134,7 @@ pub fn generate_ticks(min: f64, max: f64, scale: Scale, spec: &TickSpec, axis_px
         TickSpec::Count(n) => match scale {
             Scale::Linear => linear_auto_ticks(min, max, (*n).clamp(2, 16)),
             Scale::Log10 => log_ticks(min, max, (*n).clamp(2, 16)),
+            Scale::Symlog { linthresh, linscale } => symlog_ticks(min, max, linthresh, linscale, (*n).clamp(2, 16)),
         },
         TickSpec::Auto => {
             let spacing_px = if vertical { 34.0 } else { 54.0 };
@@ -93,6 +142,7 @@ pub fn generate_ticks(min: f64, max: f64, scale: Scale, spec: &TickSpec, axis_px
             match scale {
                 Scale::Linear => linear_auto_ticks(min, max, target),
                 Scale::Log10 => log_ticks(min, max, target),
+                Scale::Symlog { linthresh, linscale } => symlog_ticks(min, max, linthresh, linscale, target),
             }
         }
     }
@@ -267,6 +317,58 @@ fn log_ticks(min: f64, max: f64, target: usize) -> TickSet {
     }
 
     TickSet { major, minor }
+}
+
+/// Generates ticks at `0`, `±linthresh`, and `±10^k` with `10^k > linthresh` inside `[min, max]`.
+fn symlog_ticks(min: f64, max: f64, linthresh: f64, linscale: f64, target: usize) -> TickSet {
+    if !linthresh.is_finite() || linthresh <= 0.0 || !linscale.is_finite() || linscale <= 0.0 {
+        return TickSet::default();
+    }
+    let eps = linthresh * 1e-9;
+    let in_range = |v: f64| -> bool {
+        let tol = v.abs().max(linthresh) * 1e-9;
+        v.is_finite() && v >= min - tol && v <= max + tol
+    };
+
+    let mut values = Vec::new();
+    if min < -linthresh {
+        let e_lo = linthresh.log10().floor() as i32;
+        let e_hi = (-min).log10().ceil() as i32;
+        for e in (e_lo..=e_hi).rev() {
+            let mag = 10.0_f64.powi(e);
+            if mag.is_finite() && mag > linthresh * (1.0 + 1e-9) && in_range(-mag) {
+                values.push(-mag);
+            }
+        }
+    }
+    if -linthresh >= min - eps && -linthresh <= max + eps {
+        values.push(-linthresh);
+    }
+    if 0.0 >= min - eps && 0.0 <= max + eps {
+        values.push(0.0);
+    }
+    if linthresh >= min - eps && linthresh <= max + eps {
+        values.push(linthresh);
+    }
+    if max > linthresh {
+        let e_lo = linthresh.log10().floor() as i32;
+        let e_hi = max.log10().ceil() as i32;
+        for e in e_lo..=e_hi {
+            let mag = 10.0_f64.powi(e);
+            if mag.is_finite() && mag > linthresh * (1.0 + 1e-9) && in_range(mag) {
+                values.push(mag);
+            }
+        }
+    }
+
+    if values.len() < 2 && min >= -linthresh - eps && max <= linthresh + eps {
+        return linear_auto_ticks(min, max, target);
+    }
+
+    let scientific = should_use_scientific(&values);
+    let labels = format_value_labels(&values, scientific);
+    let major = values.into_iter().zip(labels).map(|(value, label)| Tick { value, label }).collect();
+    TickSet { major, minor: Vec::new() }
 }
 
 /// Generates ticks at multiples of `pi / 2`, formatted with LaTeX fractions.
@@ -971,5 +1073,56 @@ mod tests {
         // Scientific mantissa rollover carries into the next power of ten cleanly.
         assert_eq!(format_scientific(9.999e5), "$10^{6}$");
         assert_eq!(format_scientific(-9.999e-5), "−$10^{-4}$");
+    }
+
+    #[test]
+    fn symlog_transform_roundtrip_monotonicity_and_ticks() {
+        let linthresh = 0.2;
+        let linscale = 1.15;
+        let samples = [-100.0, -10.0, -1.0, -0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.5, 1.0, 10.0, 100.0, 1000.0];
+        let mut prev = f64::NEG_INFINITY;
+        for &v in &samples {
+            let t = symlog_forward(v, linthresh, linscale).unwrap();
+            assert!(t > prev, "symlog_forward must be strictly increasing at {v}");
+            prev = t;
+            let back = symlog_inverse(t, linthresh, linscale).unwrap();
+            assert!((back - v).abs() <= 1e-12 * v.abs().max(1.0), "roundtrip failed for {v}: got {back}");
+        }
+        assert!(symlog_forward(1.0, 0.0, 1.0).is_none());
+        assert!(symlog_forward(1.0, 0.2, 0.0).is_none());
+        assert!(symlog_inverse(1.0, -0.2, 1.0).is_none());
+        assert!(symlog_forward(f64::NAN, 0.2, 1.0).is_none());
+
+        let scale = Scale::Symlog { linthresh, linscale };
+        assert!(scale.is_valid());
+        assert!(!Scale::Symlog { linthresh: 0.0, linscale }.is_valid());
+        assert!(!Scale::Symlog { linthresh, linscale: -1.0 }.is_valid());
+
+        let ticks = generate_ticks(-0.3, 1e3, scale, &TickSpec::Auto, 320.0, false);
+        let vals: Vec<f64> = ticks.major.iter().map(|t| t.value).collect();
+        assert_eq!(vals, vec![-0.2, 0.0, 0.2, 1.0, 10.0, 100.0, 1000.0]);
+
+        let neg_ticks = generate_ticks(-100.0, 10.0, scale, &TickSpec::Count(6), 320.0, false);
+        let neg_vals: Vec<f64> = neg_ticks.major.iter().map(|t| t.value).collect();
+        assert_eq!(neg_vals, vec![-100.0, -10.0, -1.0, -0.2, 0.0, 0.2, 1.0, 10.0]);
+
+        // Limits strictly inside the linear region fall back to linear ticks.
+        let inner = generate_ticks(0.02, 0.18, scale, &TickSpec::Auto, 240.0, false);
+        assert!(inner.major.len() >= 2);
+
+        // Invalid parameters yield empty ticks.
+        assert!(generate_ticks(
+            -1.0,
+            1.0,
+            Scale::Symlog {
+                linthresh: 0.0,
+                linscale: 1.0
+            },
+            &TickSpec::Auto,
+            200.0,
+            false
+        )
+        .major
+        .is_empty());
     }
 }

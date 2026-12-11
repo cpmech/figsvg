@@ -1,9 +1,33 @@
 //! Magnified inset axes with zoom indicator box and corner connectors.
 
 use crate::canvas::Canvas;
-use crate::geom::Rect;
+use crate::geom::{Pt, Rect};
 use crate::plot::axes::{Axes, DataMap};
 use crate::style::{Color, LineStyle, Stroke, GRAY_MID};
+
+/// Corner of a rectangle used by [`InsetSpec::connector_corners`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+    /// Bottom-left corner (`[left, bottom]`).
+    LowerLeft,
+    /// Bottom-right corner (`[right, bottom]`).
+    LowerRight,
+    /// Top-left corner (`[left, top]`).
+    UpperLeft,
+    /// Top-right corner (`[right, top]`).
+    UpperRight,
+}
+
+impl Corner {
+    fn of(self, r: Rect) -> Pt {
+        match self {
+            Self::LowerLeft => [r.left(), r.bottom()],
+            Self::LowerRight => [r.right(), r.bottom()],
+            Self::UpperLeft => [r.left(), r.top()],
+            Self::UpperRight => [r.right(), r.top()],
+        }
+    }
+}
 
 /// A magnified sub-[`Axes`] placed inside a parent [`Axes`] at normalized plot coordinates `(u0, v0, width, height)`.
 ///
@@ -17,6 +41,7 @@ pub struct InsetSpec {
     pub(crate) axes: Axes,
     pub(crate) show_indicator: bool,
     pub(crate) indicator_stroke: Stroke,
+    pub(crate) connector_corners: Option<(Corner, Corner)>,
 }
 
 impl InsetSpec {
@@ -39,6 +64,7 @@ impl InsetSpec {
             axes,
             show_indicator: true,
             indicator_stroke: Stroke::hairline().with_color(GRAY_MID).with_style(LineStyle::Dashed),
+            connector_corners: None,
         }
     }
 
@@ -56,6 +82,13 @@ impl InsetSpec {
     /// Sets the stroke for the zoom indicator rectangle and connector lines.
     pub fn indicator_stroke(&mut self, stroke: Stroke) -> &mut Self {
         self.indicator_stroke = stroke;
+        self
+    }
+
+    /// Overrides the automatic connector pair by connecting the given two corners of the zoom
+    /// window to the matching corners of the inset plot frame.
+    pub fn connector_corners(&mut self, first: Corner, second: Corner) -> &mut Self {
+        self.connector_corners = Some((first, second));
         self
     }
 
@@ -91,8 +124,10 @@ impl InsetSpec {
                 let zoom_rect = Rect::new(rx, ry, rw, rh);
                 canvas.rect(rx, ry, rw, rh, &self.indicator_stroke, None);
 
-                // Pick the two clean facing-edge or diagonal corner pairs between `zoom_rect` and `target_rect`.
-                let pairs = if target_rect.left() >= zoom_rect.right() {
+                // Connect explicit corners when requested; otherwise pick the two clean facing-edge pairs.
+                let pairs = if let Some((c1, c2)) = self.connector_corners {
+                    [(c1.of(zoom_rect), c1.of(target_rect)), (c2.of(zoom_rect), c2.of(target_rect))]
+                } else if target_rect.left() >= zoom_rect.right() {
                     [
                         ([zoom_rect.right(), zoom_rect.top()], [target_rect.left(), target_rect.top()]),
                         ([zoom_rect.right(), zoom_rect.bottom()], [target_rect.left(), target_rect.bottom()]),

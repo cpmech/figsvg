@@ -4,7 +4,8 @@ use std::path::Path;
 
 use figsvg::geom::sample_grid;
 use figsvg::plot::{Colormap, Figure, LegendPos};
-use figsvg::style::TERRACOTTA;
+use figsvg::style::{Color, Stroke, TERRACOTTA};
+use figsvg::Anchor;
 
 fn build_disk_triangulation(n_rings: usize, n_sec: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<[usize; 3]>) {
     let mut xs = vec![0.0];
@@ -44,8 +45,9 @@ fn build_disk_triangulation(n_rings: usize, n_sec: usize) -> (Vec<f64>, Vec<f64>
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut fig = Figure::new(840.0, 620.0);
-    fig.grid(2, 2)
+    let mut fig = Figure::new(840.0, 660.0);
+    fig.grid(3, 2)
+        .row_ratios(&[1.0, 1.0, 0.08])
         .panel_letters(true)
         .gaps(20.0, 22.0)
         .padding(12.0)
@@ -136,6 +138,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ax.cross(0.0, 0.0);
         ax.legend(LegendPos::UpperLeft);
     }
+
+    // Bottom YlOrRd colormap strip.
+    fig.overlay(|canvas| {
+        let x0 = 96.0;
+        let y0 = 626.0;
+        let w = 660.0;
+        let h = 14.0;
+        let steps = 48usize;
+        let sw = w / steps as f64;
+        for i in 0..steps {
+            let t = i as f64 / (steps - 1) as f64;
+            let c = Colormap::YlOrRd.sample(t);
+            canvas.rect(x0 + i as f64 * sw, y0, sw + 0.3, h, &Stroke::none(), Some(c.fill()));
+        }
+        canvas.rect(x0, y0, w, h, &Stroke::hairline(), None);
+        canvas.text("YlOrRd", [x0 - 8.0, y0 + 10.5], 9.0, Anchor::EndBaseline, Color::BLACK);
+    });
 
     std::fs::create_dir_all("assets")?;
     fig.save(Path::new("assets/contour-sheet.svg"))?;

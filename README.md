@@ -171,8 +171,12 @@ The grammar is:
 - `\sqrt{x}`, the radical glyph followed by a barred radicand.
 - `\frac{a}{b}`, an inline solidus, and `\dfrac{a}{b}`, a standalone stacked fraction.
 - Style commands `\mathrm{...}`, `\text{...}`, `\mathbf{...}`, `\bm{...}`, `\boldsymbol{...}`,
-  `\mathbb{...}`, and `\underline{...}`.
+  `\mathbb{...}`, `\mathcal{...}`, and `\underline{...}`.
 - Any other character is literal text, XML-escaped.
+
+Plain text and standard math use `Libertinus Serif`; calligraphic capitals (`\mathcal{...}` in the
+Unicode Mathematical Alphanumeric Symbols block `>= U+1D400`) emit `font-family="Libertinus Math"`,
+so both `Libertinus Serif` and `Libertinus Math` should be installed wherever SVGs are rasterized.
 
 A barred run, which is a radicand or a `\dfrac` part, may not contain a space because librsvg stops
 an overline at the first space. Scripts inside a barred run must be flat and use Unicode subscript

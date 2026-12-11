@@ -25,6 +25,7 @@ pub struct LinePlot {
     pub(crate) marker_edge_width: f64,
     pub(crate) clip: bool,
     pub(crate) twinx: bool,
+    pub(crate) zorder: i32,
 }
 
 impl LinePlot {
@@ -48,6 +49,7 @@ impl LinePlot {
             marker_edge_width: MEDIUM_PX,
             clip: true,
             twinx: false,
+            zorder: 0,
         }
     }
 
@@ -76,6 +78,12 @@ impl LinePlot {
         if width_px.is_finite() && width_px >= 0.0 {
             self.line_width = width_px;
         }
+        self
+    }
+
+    /// Sets the draw order for this line series (default `0`; higher values render on top).
+    pub fn zorder(&mut self, z: i32) -> &mut Self {
+        self.zorder = z;
         self
     }
 
@@ -399,6 +407,79 @@ pub(crate) enum RefKind {
     Horizontal(f64),
     Vertical(f64),
     Ray { x0: f64, y0: f64, endpoint: RayEndpoint },
+}
+
+/// Internal geometry of a [`Span`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SpanKind {
+    Vertical(f64, f64),
+    Horizontal(f64, f64),
+}
+
+/// A vertical or horizontal shaded band spanning the full height or width of an [`Axes`](crate::Axes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span {
+    pub(crate) kind: SpanKind,
+    pub(crate) fill: Fill,
+    pub(crate) alpha: Option<f64>,
+    pub(crate) stroke: Stroke,
+    pub(crate) label: String,
+}
+
+impl Span {
+    /// Creates a vertical shaded span covering `x` between `x0` and `x1`.
+    pub fn vertical(x0: f64, x1: f64) -> Self {
+        Self::new(SpanKind::Vertical(x0, x1))
+    }
+
+    /// Creates a horizontal shaded span covering `y` between `y0` and `y1`.
+    pub fn horizontal(y0: f64, y1: f64) -> Self {
+        Self::new(SpanKind::Horizontal(y0, y1))
+    }
+
+    fn new(kind: SpanKind) -> Self {
+        Self {
+            kind,
+            fill: GRAY_MID.fill_alpha(0.15),
+            alpha: None,
+            stroke: Stroke::none(),
+            label: String::new(),
+        }
+    }
+
+    /// Sets the fill color and opacity of the span.
+    pub fn fill(&mut self, fill: Fill) -> &mut Self {
+        self.fill = fill;
+        self
+    }
+
+    /// Overrides the fill opacity (`0.0..=1.0`); non-finite values are ignored.
+    pub fn alpha(&mut self, alpha: f64) -> &mut Self {
+        if alpha.is_finite() {
+            self.alpha = Some(alpha.clamp(0.0, 1.0));
+        }
+        self
+    }
+
+    /// Sets an optional border stroke around the span.
+    pub fn stroke(&mut self, stroke: Stroke) -> &mut Self {
+        self.stroke = stroke;
+        self
+    }
+
+    /// Sets the legend label for this span.
+    pub fn label(&mut self, label: &str) -> &mut Self {
+        self.label = label.to_string();
+        self
+    }
+
+    /// Returns the effective fill combining [`Self::fill`] and any [`Self::alpha`] override.
+    pub(crate) fn resolved_fill(&self) -> Fill {
+        Fill {
+            color: self.fill.color,
+            opacity: self.alpha.unwrap_or(self.fill.opacity),
+        }
+    }
 }
 
 /// An infinite horizontal, vertical, or sloped reference line clipped to the axes frame.

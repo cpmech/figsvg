@@ -114,12 +114,15 @@ impl SlopeIcon {
         };
 
         // Compute the visual pixel slope `m_px = d(py)/d(px)` accurately for both linear and log scales.
-        let p_step = match (x_scale, y_scale) {
-            (Scale::Linear, Scale::Linear) => map.to_px(self.x_center + 1.0, self.y_center + self.slope),
-            (Scale::Log10, Scale::Log10) => map.to_px(self.x_center * 10.0, self.y_center * 10.0_f64.powf(self.slope)),
-            (Scale::Log10, Scale::Linear) => map.to_px(self.x_center * 10.0, self.y_center + self.slope),
-            (Scale::Linear, Scale::Log10) => map.to_px(self.x_center + 1.0, self.y_center * 10.0_f64.powf(self.slope)),
+        let next_x = match x_scale {
+            Scale::Log10 => self.x_center * 10.0,
+            Scale::Linear | Scale::Symlog { .. } => self.x_center + 1.0,
         };
+        let next_y = match y_scale {
+            Scale::Log10 => self.y_center * 10.0_f64.powf(self.slope),
+            Scale::Linear | Scale::Symlog { .. } => self.y_center + self.slope,
+        };
+        let p_step = map.to_px(next_x, next_y);
         let Some(p1) = p_step else {
             return;
         };

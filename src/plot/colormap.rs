@@ -25,13 +25,15 @@ pub enum Colormap {
     Greys,
     /// Sequential pale-to-deep blue ramp (`Blues`), ideal for non-negative error fields.
     Blues,
+    /// ColorBrewer sequential yellow-orange-red ramp (`YlOrRd`).
+    YlOrRd,
     /// User-defined color stops evenly spaced across `[0, 1]`.
     Custom(Vec<Color>),
 }
 
 impl Colormap {
     /// Parses a colormap name case-insensitively (`"viridis"`, `"cividis"`, `"inferno"`,
-    /// `"rdbu"`, `"bwr"`, `"coolwarm"`, `"terrain"`, `"greys"`, `"gray"`, `"blues"`).
+    /// `"rdbu"`, `"bwr"`, `"coolwarm"`, `"terrain"`, `"greys"`, `"gray"`, `"blues"`, `"ylorrd"`).
     ///
     /// # Errors
     ///
@@ -46,6 +48,7 @@ impl Colormap {
             "terrain" => Ok(Self::Terrain),
             "greys" | "grays" | "gray" | "grey" => Ok(Self::Greys),
             "blues" | "blue" => Ok(Self::Blues),
+            "ylorrd" => Ok(Self::YlOrRd),
             _ => Err("unknown colormap name"),
         }
     }
@@ -62,6 +65,7 @@ impl Colormap {
             Self::Terrain => &TERRAIN_STOPS,
             Self::Greys => &GREYS_STOPS,
             Self::Blues => &BLUES_STOPS,
+            Self::YlOrRd => &YLORRD_STOPS,
             Self::Custom(list) => {
                 if list.is_empty() {
                     return Color::BLACK;
@@ -166,6 +170,18 @@ const BLUES_STOPS: [Color; 7] = [
     Color::new(0x08, 0x45, 0x94),
 ];
 
+const YLORRD_STOPS: [Color; 9] = [
+    Color::new(0xff, 0xff, 0xcc),
+    Color::new(0xff, 0xed, 0xa0),
+    Color::new(0xfe, 0xd9, 0x76),
+    Color::new(0xfe, 0xb2, 0x4c),
+    Color::new(0xfd, 0x8d, 0x3c),
+    Color::new(0xfc, 0x4e, 0x2a),
+    Color::new(0xe3, 0x1a, 0x1c),
+    Color::new(0xbd, 0x00, 0x26),
+    Color::new(0x80, 0x00, 0x26),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,11 +192,17 @@ mod tests {
         assert_eq!(Colormap::parse("RdBu"), Ok(Colormap::RdBu));
         assert_eq!(Colormap::parse("coolwarm"), Ok(Colormap::CoolWarm));
         assert_eq!(Colormap::parse("greys"), Ok(Colormap::Greys));
+        assert_eq!(Colormap::parse("YlOrRd"), Ok(Colormap::YlOrRd));
+        assert_eq!(Colormap::parse("ylorrd"), Ok(Colormap::YlOrRd));
         assert!(Colormap::parse("nonexistent").is_err());
 
         assert_eq!(Colormap::Viridis.sample(0.0), VIRIDIS_STOPS[0]);
         assert_eq!(Colormap::Viridis.sample(1.0), VIRIDIS_STOPS[8]);
         assert_eq!(Colormap::CoolWarm.sample(0.5), GRAY_TINT);
+        assert_eq!(Colormap::YlOrRd.sample(0.0), YLORRD_STOPS[0]);
+        assert_eq!(Colormap::YlOrRd.sample(1.0), YLORRD_STOPS[8]);
+        assert_eq!(Colormap::YlOrRd.sample(0.5), YLORRD_STOPS[4]);
+        assert_eq!(Colormap::YlOrRd.sample(0.25), YLORRD_STOPS[2]);
 
         let custom = Colormap::Custom(vec![Color::BLACK, Color::WHITE]);
         assert_eq!(custom.sample(0.0), Color::BLACK);

@@ -4,6 +4,32 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-12
+
+### Added
+
+- `Scale::Symlog { linthresh, linscale }` symmetrical-logarithmic axis scale with `Axes::x_scale`
+  and `Axes::y_scale` builders, automatic symlog ticks, and visual-space auto-padding.
+- `Colormap::YlOrRd` (9-stop ColorBrewer yellow-orange-red ramp) and `"ylorrd"` parser support.
+- `ContourPlot::z_range(vmin, vmax)` for uniform contour bands and unified shared-colorbar ranges
+  with bottom- and top-band out-of-range clamping.
+- `ContourPlot::refine(k)` (grid bilinear and triangle barycentric subdivision, `1..=8`) so banded
+  vector contours converge to Gouraud-shaded surfaces without densifying `show_mesh` wireframes.
+- `ContourPlot::flat_cells(bool)` flat per-triangle shading option for compact vector fields.
+- `Axes::vspan(x0, x1)` and `Axes::hspan(y0, y1)` returning `&mut Span` drawn beneath data series
+  and participating in the legend.
+- `TitleAlign::{Left, Center, Right}` with `Axes::title_align` and `Figure::title_align`.
+- `LegendPos::{LowerCenter, UpperCenter, Fractional { u, v, anchor }}` and `BoxAnchor`.
+- `\mathcal{A}`–`\mathcal{Z}` in `figsvg::math`, emitting `font-family="Libertinus Math"` on runs
+  containing code points `>= U+1D400` and adding script-capital advance widths.
+- `Marker::FilledCross` (`"X"`, `"filled_cross"`) and `LinePlot::zorder(i32)` stable draw ordering.
+- `InsetSpec::connector_corners(Corner, Corner)` and `Corner::{LowerLeft, LowerRight, UpperLeft, UpperRight}`.
+
+### Changed
+
+- `Marker::parse("X")` now maps to `Marker::FilledCross` (previously `Marker::Cross`; `"x"` and
+  `"cross"` remain `Marker::Cross`).
+
 ## [2.0.0] - 2026-12-11
 
 ### Added
