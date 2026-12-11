@@ -155,6 +155,9 @@ impl ContourPlot {
     }
 
     /// Enables or disables filled iso-bands (default `true`).
+    ///
+    /// A constant field has no isolines: with `filled(false)` it renders nothing, while
+    /// `filled(true)` fills the whole data domain with one band.
     pub fn filled(&mut self, flag: bool) -> &mut Self {
         self.filled = flag;
         self
@@ -343,8 +346,16 @@ impl ContourPlot {
                     _ => 0.0,
                 };
                 let zero_tol = if span > 0.0 && span.is_finite() { span * 1e-9 } else { 0.0 };
-                let labels = self.format_cb_labels(levels, zero_tol);
-                let max_tick_w = labels.iter().map(|label| estimate_rich_width(label, TICK_PX)).fold(18.0_f64, f64::max);
+                let max_tick_w = if override_levels.is_none() && !self.has_explicit_levels() && self.is_constant_field() {
+                    let mid = self.z_bounds().map_or(0.0, |(zlo, zhi)| 0.5 * (zlo + zhi));
+                    format_levels(&[mid], 0.0)
+                        .iter()
+                        .map(|label| estimate_rich_width(label, TICK_PX))
+                        .fold(18.0_f64, f64::max)
+                } else {
+                    let labels = self.format_cb_labels(levels, zero_tol);
+                    labels.iter().map(|label| estimate_rich_width(label, TICK_PX)).fold(18.0_f64, f64::max)
+                };
                 let label_w = if self.colorbar_label.is_empty() { 0.0 } else { LABEL_PX * 1.45 + 4.0 };
                 // gap (7) + bar (9.5) + tick (3.5) + gap (3) + ticks + label
                 7.0 + 9.5 + 6.5 + max_tick_w + label_w
@@ -390,6 +401,16 @@ impl ContourPlot {
         } else {
             None
         }
+    }
+
+    /// Returns whether the finite scalar range is constant within the relative tolerance
+    /// used to resolve automatic contour levels.
+    fn is_constant_field(&self) -> bool {
+        let Some((zlo, zhi)) = self.z_bounds() else {
+            return false;
+        };
+        let scale = zlo.abs().max(zhi.abs());
+        (zhi - zlo).abs() <= scale * 1e-12 || zhi <= zlo
     }
 
     /// Formats a batch of colorbar tick values honoring `colorbar_scientific` and `colorbar_decimals`.
@@ -526,6 +547,146 @@ impl ContourPlot {
         }
     }
 
+    /// Fills the whole data domain with one band for a constant scalar field.
+    fn render_constant_band(&self, canvas: &mut Canvas, map: &DataMap, tris: &[[Vert; 3]]) {
+        let color = self.band_color(0, 1);
+        let fill = Some(color.fill_alpha(self.fill_alpha));
+        // A subtle matching micro-stroke eliminates SVG anti-aliasing seams between adjacent cells.
+        let seam = Stroke::hairline().with_color(color).with_width(0.35).with_opacity(self.fill_alpha);
+        let mut pb = PathBuilder::new();
+        let mut has_poly = false;
+        for tri in tris {
+            let pts: Vec<Pt> = tri.iter().filter_map(|v| map.to_px(v.x, v.y)).collect();
+            if pts.len() < 3 {
+                continue;
+            }
+            pb.move_to(pts[0]);
+            for &p in &pts[1..] {
+                pb.line_to(p);
+            }
+            pb.close();
+            has_poly = true;
+        }
+        if has_poly {
+            canvas.path(&pb.finish(), &seam, fill);
+        }
+    }
+
+    /// Draws a single-band colorbar and one centered tick label for a constant scalar field.
+    fn render_constant_colorbar(&self, canvas: &mut Canvas, anchor_rect: Rect, pos: ColorbarPos, offset_px: f64) {
+        let Some((zlo, zhi)) = self.z_bounds() else {
+            return;
+        };
+        let mid = 0.5 * (zlo + zhi);
+        let Some(label) = format_levels(&[mid], 0.0).into_iter().next() else {
+            return;
+        };
+        let color = self.band_color(0, 1);
+        let tick_stroke = Stroke::hairline().with_width(HAIRLINE_PX * 1.3);
+
+        match pos {
+            ColorbarPos::Right => {
+                let bar_x = anchor_rect.right() + 7.0 + offset_px;
+                let bar_w = 9.5;
+                let bar_y = anchor_rect.top();
+                let bar_h = anchor_rect.height;
+                canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::none(), Some(color.fill_alpha(self.fill_alpha)));
+                canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::medium().with_width(MEDIUM_PX), None);
+
+                let py = bar_y + bar_h * 0.5;
+                let max_tick_w = estimate_rich_width(&label, TICK_PX);
+                canvas.line([bar_x + bar_w, py], [bar_x + bar_w + 3.5, py], &tick_stroke);
+                canvas.rich_text(
+                    &label,
+                    [bar_x + bar_w + 6.0, py + TICK_PX * 0.30],
+                    TICK_PX,
+                    Anchor::StartBaseline,
+                    Color::BLACK,
+                );
+
+                if !self.colorbar_label.is_empty() {
+                    let lx = bar_x + bar_w + 6.0 + max_tick_w + LABEL_PX * 1.1;
+                    canvas.rich_text_rotated(
+                        &self.colorbar_label,
+                        [lx, bar_y + bar_h * 0.5],
+                        -90.0,
+                        LABEL_PX,
+                        Anchor::MiddleBaseline,
+                        Color::BLACK,
+                    );
+                }
+            }
+            ColorbarPos::Left => {
+                let bar_w = 9.5;
+                let bar_x = anchor_rect.left() - 7.0 - offset_px - bar_w;
+                let bar_y = anchor_rect.top();
+                let bar_h = anchor_rect.height;
+                canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::none(), Some(color.fill_alpha(self.fill_alpha)));
+                canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::medium().with_width(MEDIUM_PX), None);
+
+                let py = bar_y + bar_h * 0.5;
+                let max_tick_w = estimate_rich_width(&label, TICK_PX);
+                canvas.line([bar_x, py], [bar_x - 3.5, py], &tick_stroke);
+                canvas.rich_text(&label, [bar_x - 6.0, py + TICK_PX * 0.30], TICK_PX, Anchor::EndBaseline, Color::BLACK);
+
+                if !self.colorbar_label.is_empty() {
+                    let lx = bar_x - 6.0 - max_tick_w - LABEL_PX * 0.65;
+                    canvas.rich_text_rotated(
+                        &self.colorbar_label,
+                        [lx, bar_y + bar_h * 0.5],
+                        -90.0,
+                        LABEL_PX,
+                        Anchor::MiddleBaseline,
+                        Color::BLACK,
+                    );
+                }
+            }
+            ColorbarPos::Bottom | ColorbarPos::Top => {
+                let bar_h = 9.5;
+                let bar_x = anchor_rect.left();
+                let bar_w = anchor_rect.width;
+                let is_bottom = pos == ColorbarPos::Bottom;
+                let bar_y = if is_bottom {
+                    anchor_rect.bottom() + 8.0 + offset_px
+                } else {
+                    anchor_rect.top() - 8.0 - offset_px - bar_h
+                };
+                canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::none(), Some(color.fill_alpha(self.fill_alpha)));
+                canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::medium().with_width(MEDIUM_PX), None);
+
+                let px = bar_x + bar_w * 0.5;
+                if is_bottom {
+                    canvas.line([px, bar_y + bar_h], [px, bar_y + bar_h + 3.5], &tick_stroke);
+                    canvas.rich_text(
+                        &label,
+                        [px, bar_y + bar_h + 3.5 + TICK_PX * 1.02],
+                        TICK_PX,
+                        Anchor::MiddleBaseline,
+                        Color::BLACK,
+                    );
+                } else {
+                    canvas.line([px, bar_y], [px, bar_y - 3.5], &tick_stroke);
+                    canvas.rich_text(&label, [px, bar_y - 5.5], TICK_PX, Anchor::MiddleBaseline, Color::BLACK);
+                }
+
+                if !self.colorbar_label.is_empty() {
+                    let ly = if is_bottom {
+                        bar_y + bar_h + 3.5 + TICK_PX * 1.35 + LABEL_PX * 0.95
+                    } else {
+                        bar_y - 6.0 - TICK_PX * 1.15 - LABEL_PX * 0.35
+                    };
+                    canvas.rich_text(
+                        &self.colorbar_label,
+                        [bar_x + bar_w * 0.5, ly],
+                        LABEL_PX,
+                        Anchor::MiddleBaseline,
+                        Color::BLACK,
+                    );
+                }
+            }
+        }
+    }
+
     /// Renders filled bands, mesh wireframe, contour lines, selected level, and inline labels inside the clipped plot region.
     pub(crate) fn render_field(&self, canvas: &mut Canvas, map: &DataMap, override_levels: Option<&[f64]>) {
         let owned;
@@ -542,7 +703,9 @@ impl ContourPlot {
         }
 
         // 1. Filled iso-bands (one compound `<path>` per band for compact, fast-rendering SVGs).
-        if self.filled && levels.len() >= 2 {
+        if self.filled && !self.has_explicit_levels() && levels.len() < 2 && self.is_constant_field() {
+            self.render_constant_band(canvas, map, &tris);
+        } else if self.filled && levels.len() >= 2 {
             let n_bands = levels.len() - 1;
             for band in 0..n_bands {
                 let lo = levels[band];
@@ -683,6 +846,10 @@ impl ContourPlot {
         override_levels: Option<&[f64]>,
     ) {
         if !self.wants_colorbar() {
+            return;
+        }
+        if override_levels.is_none() && !self.has_explicit_levels() && self.is_constant_field() {
+            self.render_constant_colorbar(canvas, anchor_rect, pos, offset_px);
             return;
         }
         let owned;
@@ -1243,6 +1410,64 @@ mod tests {
         out
     }
 
+    /// Returns a path's total absolute subpath area and the area of its point bounding box.
+    fn path_area_metrics(d: &str) -> (f64, f64) {
+        let mut tokens = d.split_whitespace();
+        let mut current: Vec<Pt> = Vec::new();
+        let mut area = 0.0;
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        while let Some(command) = tokens.next() {
+            match command {
+                "M" | "L" => {
+                    let x = tokens.next().and_then(|token| token.parse::<f64>().ok());
+                    let y = tokens.next().and_then(|token| token.parse::<f64>().ok());
+                    let (Some(x), Some(y)) = (x, y) else {
+                        continue;
+                    };
+                    if command == "M" && !current.is_empty() {
+                        area += shoelace_area(&current);
+                        current.clear();
+                    }
+                    current.push([x, y]);
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+                "Z" => {
+                    area += shoelace_area(&current);
+                    current.clear();
+                }
+                _ => {}
+            }
+        }
+        if !current.is_empty() {
+            area += shoelace_area(&current);
+        }
+        let bbox = if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite() {
+            (max_x - min_x) * (max_y - min_y)
+        } else {
+            0.0
+        };
+        (area, bbox)
+    }
+
+    /// Returns the absolute shoelace area of a closed polygon.
+    fn shoelace_area(pts: &[Pt]) -> f64 {
+        if pts.len() < 3 {
+            return 0.0;
+        }
+        let mut twice = 0.0;
+        for (i, &a) in pts.iter().enumerate() {
+            let b = pts[(i + 1) % pts.len()];
+            twice += a[0] * b[1] - b[0] * a[1];
+        }
+        (0.5 * twice).abs()
+    }
+
     /// Parses a plain or inline-math scientific level label back into a number.
     fn parse_level_label(label: &str) -> f64 {
         let mut text = label.trim();
@@ -1403,5 +1628,100 @@ mod tests {
         assert_eq!(format_levels(&[125.0], 0.0), vec!["125".to_string()]);
         assert_eq!(format_levels(&[-250.0], 0.0), vec!["−250".to_string()]);
         assert_eq!(format_levels(&[0.0], 0.0), vec!["0".to_string()]);
+    }
+
+    #[test]
+    fn constant_field_renders_one_band_and_single_colorbar_label() {
+        let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |_, _| 42.0);
+        let mut axes = Axes::new();
+        axes.contour(&xs, &ys, &zs).filled(true).lines(true).colorbar(true);
+        let svg = axes.finish(420.0, 320.0);
+
+        let mut best: Option<(f64, f64)> = None;
+        for tag in element_tags(&svg, "path") {
+            if attr_value(tag, "fill").is_none_or(|fill| fill == "none") {
+                continue;
+            }
+            let Some(d) = attr_value(tag, "d") else {
+                continue;
+            };
+            let (area, bbox) = path_area_metrics(d);
+            if best.is_none_or(|(best_area, _)| area > best_area) {
+                best = Some((area, bbox));
+            }
+        }
+        let Some((area, bbox)) = best else {
+            panic!("expected a filled constant-band path");
+        };
+        assert!(area > 0.0, "constant band path has no area");
+        assert!((area - bbox).abs() <= bbox * 0.01, "band area {area} differs from bbox area {bbox}");
+
+        let labels: Vec<String> = element_contents(&svg, "text")
+            .iter()
+            .map(|content| strip_tags(content).trim().to_string())
+            .filter(|text| text.replace('−', "-").parse::<f64>().is_ok_and(|value| (value - 42.0).abs() < 1e-9))
+            .collect();
+        assert_eq!(labels.len(), 1, "expected exactly one constant label, found {labels:?}");
+
+        let mut band_x = None;
+        for tag in element_tags(&svg, "rect") {
+            if attr_value(tag, "width") != Some("9.5") {
+                continue;
+            }
+            if attr_value(tag, "fill").is_none_or(|fill| fill == "none") {
+                continue;
+            }
+            band_x = attr_value(tag, "x").and_then(|value| value.parse::<f64>().ok());
+            break;
+        }
+        let band_x = band_x.expect("colorbar band rectangle");
+
+        let tags = element_tags(&svg, "text");
+        let contents = element_contents(&svg, "text");
+        assert_eq!(tags.len(), contents.len());
+        let mut colorbar_values = Vec::new();
+        for (tag, content) in tags.iter().zip(contents) {
+            let x = attr_value(tag, "x")
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(f64::NEG_INFINITY);
+            if x <= band_x + 9.5 {
+                continue;
+            }
+            let text = strip_tags(content).trim().to_string();
+            if let Ok(value) = text.replace('−', "-").parse::<f64>() {
+                colorbar_values.push(value);
+            }
+        }
+        assert_eq!(colorbar_values.len(), 1, "expected one colorbar tick label, found {colorbar_values:?}");
+        assert!((colorbar_values[0] - 42.0).abs() < 1e-9);
+        assert!(!colorbar_values.contains(&0.0));
+    }
+
+    #[test]
+    fn constant_field_colorbar_positions_emit_one_label() {
+        let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |_, _| 42.0);
+        let cp = ContourPlot::from_grid(&xs, &ys, &zs);
+        let anchor = Rect::new(10.0, 10.0, 80.0, 80.0);
+        for pos in [ColorbarPos::Right, ColorbarPos::Bottom, ColorbarPos::Top, ColorbarPos::Left] {
+            let mut canvas = Canvas::new(120.0, 120.0);
+            cp.render_colorbar_at(&mut canvas, anchor, pos, 0.0, None);
+            let svg = canvas.finish();
+            assert_eq!(element_tags(&svg, "text").len(), 1, "expected one label for {pos:?}");
+        }
+    }
+
+    #[test]
+    fn constant_field_without_fill_stays_empty() {
+        let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |_, _| 42.0);
+        let mut axes = Axes::new();
+        axes.contour(&xs, &ys, &zs).filled(false).lines(true).colorbar(true);
+        let svg = axes.finish(420.0, 320.0);
+
+        assert!(element_tags(&svg, "path").is_empty(), "a constant field without fill must not draw paths");
+        for tag in element_tags(&svg, "rect") {
+            if attr_value(tag, "width") == Some("9.5") && attr_value(tag, "fill").is_some_and(|fill| fill != "none") {
+                panic!("a constant field without fill must not draw a colorbar band");
+            }
+        }
     }
 }
