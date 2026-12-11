@@ -141,21 +141,19 @@ fn linear_step_ticks(min: f64, max: f64, step: f64, minor_step: Option<f64>, dec
         }
     }
 
-    let use_sci = decimals.is_none() && should_use_scientific(&values);
-    let auto_decimals = decimals.unwrap_or_else(|| step_decimals(step));
-    let major = values
-        .iter()
-        .map(|&v| Tick {
-            value: v,
-            label: if let Some(d) = decimals {
-                format_fixed(v, d)
-            } else if use_sci {
-                format_scientific(v)
-            } else {
-                format_clean(v, auto_decimals)
-            },
-        })
-        .collect();
+    let major = if let Some(d) = decimals {
+        values
+            .iter()
+            .map(|&v| Tick {
+                value: v,
+                label: format_fixed(v, d),
+            })
+            .collect()
+    } else {
+        let scientific = should_use_scientific(&values) || step_decimals(step) > 6;
+        let labels = format_value_labels(&values, scientific);
+        values.iter().zip(labels).map(|(&v, label)| Tick { value: v, label }).collect()
+    };
 
     let mut minor = Vec::new();
     if let Some(ms) = minor_step {
@@ -332,7 +330,7 @@ fn should_use_scientific(values: &[f64]) -> bool {
 }
 
 /// Returns the decimal precision needed to display multiples of `step` cleanly.
-fn step_decimals(step: f64) -> usize {
+pub(crate) fn step_decimals(step: f64) -> usize {
     if step >= 1.0 {
         // Check if step has a fractional part (for example 2.5).
         let frac = (step - step.round()).abs();
@@ -348,6 +346,200 @@ fn step_decimals(step: f64) -> usize {
         d.min(6)
     } else {
         candidate
+    }
+}
+
+/// Formats a set of numeric values so that every label is distinct and faithful to its value.
+///
+/// The precision is derived from the smallest positive difference between adjacent sorted values,
+/// so a large offset does not collapse all labels to the same rounded text. When `scientific` is
+/// true, inline math scientific notation is preferred; the fixed fallback runs first otherwise.
+pub(crate) fn format_value_labels(values: &[f64], scientific: bool) -> Vec<String> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let Some(step) = smallest_positive_step(&sorted) else {
+        return single_value_labels(values);
+    };
+
+    if !scientific {
+        let mut decimals = step_decimals(step);
+        loop {
+            let labels = fixed_value_labels(values, decimals);
+            if labels_are_distinct(&labels) && labels_are_faithful(values, &labels, step) {
+                return labels;
+            }
+            if decimals >= 6 {
+                break;
+            }
+            decimals += 1;
+        }
+    }
+
+    if let Some(labels) = scientific_labels_between(values, step, 0, 9) {
+        return labels;
+    }
+    if let Some(labels) = fixed_labels_between(values, step, 7, 17) {
+        return labels;
+    }
+
+    // Values beyond the distinct resolution of `f64` cannot be separated; keep finite output.
+    fixed_value_labels(values, 17)
+}
+
+/// Returns the smallest positive difference between adjacent values in a sorted slice.
+fn smallest_positive_step(sorted: &[f64]) -> Option<f64> {
+    let mut step = f64::INFINITY;
+    for pair in sorted.windows(2) {
+        let diff = pair[1] - pair[0];
+        if diff.is_finite() && diff > 0.0 {
+            step = step.min(diff);
+        }
+    }
+    step.is_finite().then_some(step)
+}
+
+/// Returns whether every label in the slice is pairwise distinct.
+fn labels_are_distinct(labels: &[String]) -> bool {
+    for (i, a) in labels.iter().enumerate() {
+        for b in &labels[i + 1..] {
+            if a == b {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Parses a formatted label back into its numeric value.
+fn parse_label_value(label: &str) -> Option<f64> {
+    let mut text = label.trim();
+    let mut sign = 1.0;
+    if let Some(rest) = text.strip_prefix('−') {
+        sign = -1.0;
+        text = rest;
+    }
+    if let Some(rest) = text.strip_prefix('$').and_then(|s| s.strip_suffix('$')) {
+        text = rest;
+    }
+    if let Some(exp_text) = text.strip_prefix("10^{").and_then(|s| s.strip_suffix('}')) {
+        let exp: i32 = exp_text.parse().ok()?;
+        return Some(sign * 10.0_f64.powi(exp));
+    }
+    if let Some((mantissa, exp_text)) = text.split_once(" \\times 10^{") {
+        if let Some(exp_text) = exp_text.strip_suffix('}') {
+            let mantissa: f64 = mantissa.parse().ok()?;
+            let exp: i32 = exp_text.parse().ok()?;
+            return Some(sign * mantissa * 10.0_f64.powi(exp));
+        }
+    }
+    text.parse::<f64>().ok().map(|value| sign * value)
+}
+
+/// Returns whether parsing each label recovers its value within half of `step`.
+fn labels_are_faithful(values: &[f64], labels: &[String], step: f64) -> bool {
+    let tolerance = step.abs() * 0.5 * (1.0 + 1e-9);
+    values
+        .iter()
+        .zip(labels)
+        .all(|(&value, label)| !value.is_finite() || parse_label_value(label).is_some_and(|parsed| (parsed - value).abs() <= tolerance))
+}
+
+/// Formats `value` with exactly `decimals` places, trimming trailing zeros and using Unicode minus.
+fn format_trimmed(value: f64, decimals: usize) -> String {
+    if !value.is_finite() {
+        return "0".to_string();
+    }
+    let negative = value < 0.0;
+    let abs_v = value.abs();
+    let mut text = format!("{abs_v:.decimals$}");
+    if decimals > 0 {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    if text == "0" {
+        text
+    } else if negative {
+        format!("−{text}")
+    } else {
+        text
+    }
+}
+
+/// Formats every value with exactly `decimals` places, trimming trailing zeros.
+fn fixed_value_labels(values: &[f64], decimals: usize) -> Vec<String> {
+    values.iter().map(|&v| format_trimmed(v, decimals)).collect()
+}
+
+/// Finds the smallest decimal count in `start..=end` whose fixed labels are distinct and faithful.
+fn fixed_labels_between(values: &[f64], step: f64, start: usize, end: usize) -> Option<Vec<String>> {
+    for decimals in start..=end {
+        let labels = fixed_value_labels(values, decimals);
+        if labels_are_distinct(&labels) && labels_are_faithful(values, &labels, step) {
+            return Some(labels);
+        }
+    }
+    None
+}
+
+/// Formats `value` in inline math scientific notation with `decimals` mantissa places.
+fn format_scientific_at(value: f64, decimals: usize) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return "0".to_string();
+    }
+    let sign = if value < 0.0 { "−" } else { "" };
+    let abs_v = value.abs();
+    let mut exp = abs_v.log10().floor() as i32;
+    let mut mantissa = abs_v / 10.0_f64.powi(exp);
+    if !mantissa.is_finite() {
+        return format_trimmed(value, decimals);
+    }
+    let rollover = 10.0 - 0.5 * 10.0_f64.powi(-(decimals as i32));
+    if mantissa >= rollover {
+        mantissa /= 10.0;
+        exp += 1;
+    }
+    let m_text = format_trimmed(mantissa, decimals);
+    if m_text == "1" {
+        format!("{sign}$10^{{{exp}}}$")
+    } else {
+        format!("{sign}${m_text} \\times 10^{{{exp}}}$")
+    }
+}
+
+/// Finds the smallest mantissa decimal count in `start..=end` with distinct, faithful labels.
+fn scientific_labels_between(values: &[f64], step: f64, start: usize, end: usize) -> Option<Vec<String>> {
+    for decimals in start..=end {
+        let labels: Vec<String> = values.iter().map(|&v| format_scientific_at(v, decimals)).collect();
+        if labels_are_distinct(&labels) && labels_are_faithful(values, &labels, step) {
+            return Some(labels);
+        }
+    }
+    None
+}
+
+/// Formats a value that has no distinct neighbor (fewer than two distinct values in the set).
+fn single_value_labels(values: &[f64]) -> Vec<String> {
+    values.iter().map(|&value| single_value_label(value)).collect()
+}
+
+/// Formats one value without a step, choosing enough decimals for its magnitude.
+fn single_value_label(value: f64) -> String {
+    if !value.is_finite() || value == 0.0 {
+        return "0".to_string();
+    }
+    let abs_v = value.abs();
+    if (1e-3..1e5).contains(&abs_v) {
+        let decimals = (6.0 - abs_v.log10().floor()).clamp(0.0, 6.0) as usize;
+        format_trimmed(value, decimals)
+    } else {
+        format_scientific_at(value, 6)
     }
 }
 
@@ -386,30 +578,93 @@ fn format_fixed(value: f64, decimals: usize) -> String {
     }
 }
 
-/// Formats `value` in inline math scientific notation (`$a \times 10^{e}$`).
+/// Formats `value` in inline math scientific notation with two mantissa decimals.
+///
+/// Kept for the rollover regression tests (`9.995` is the two-decimal threshold).
+#[cfg(test)]
 fn format_scientific(value: f64) -> String {
-    if value == 0.0 || !value.is_finite() {
-        return "0".to_string();
-    }
-    let sign = if value < 0.0 { "−" } else { "" };
-    let abs_v = value.abs();
-    let mut exp = abs_v.log10().floor() as i32;
-    let mut mantissa = abs_v / 10.0_f64.powi(exp);
-    if mantissa >= 9.995 {
-        mantissa /= 10.0;
-        exp += 1;
-    }
-    let m_text = format_clean(mantissa, 2);
-    if m_text == "1" {
-        format!("{sign}$10^{{{exp}}}$")
-    } else {
-        format!("{sign}${m_text} \\times 10^{{{exp}}}$")
-    }
+    format_scientific_at(value, 2)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parses a plain or inline-math scientific label back into a number.
+    fn parse_label(label: &str) -> f64 {
+        let mut text = label.trim();
+        let mut sign = 1.0;
+        if let Some(rest) = text.strip_prefix('−') {
+            sign = -1.0;
+            text = rest;
+        }
+        if let Some(rest) = text.strip_prefix('$').and_then(|s| s.strip_suffix('$')) {
+            text = rest;
+        }
+        if let Some(exp_text) = text.strip_prefix("10^{").and_then(|s| s.strip_suffix('}')) {
+            let exp: i32 = exp_text.parse().unwrap();
+            return sign * 10.0_f64.powi(exp);
+        }
+        if let Some((mantissa, exp_text)) = text.split_once(" \\times 10^{") {
+            let exp_text = exp_text.strip_suffix('}').unwrap();
+            let mantissa: f64 = mantissa.parse().unwrap();
+            let exp: i32 = exp_text.parse().unwrap();
+            return sign * mantissa * 10.0_f64.powi(exp);
+        }
+        sign * text.parse::<f64>().unwrap()
+    }
+
+    /// Asserts that no two labels in the slice are equal.
+    fn assert_labels_distinct(labels: &[String]) {
+        for (i, a) in labels.iter().enumerate() {
+            for b in &labels[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    /// Returns the smallest positive difference between adjacent tick values.
+    fn smallest_tick_step(ticks: &TickSet) -> f64 {
+        ticks
+            .major
+            .windows(2)
+            .map(|w| w[1].value - w[0].value)
+            .filter(|d| *d > 0.0)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn step_aware_labels_distinguish_large_offset_axes() {
+        let ticks = generate_ticks(1e5, 1e5 + 60.0, Scale::Linear, &TickSpec::Auto, 300.0, true);
+        assert!(ticks.major.len() >= 5);
+        let labels: Vec<String> = ticks.major.iter().map(|t| t.label.clone()).collect();
+        assert_labels_distinct(&labels);
+        for tick in &ticks.major {
+            assert!((parse_label(&tick.label) - tick.value).abs() <= 5.0);
+        }
+    }
+
+    #[test]
+    fn step_aware_labels_distinguish_offset_sine_axis() {
+        let ticks = generate_ticks(1e6 - 1.0, 1e6 + 1.0, Scale::Linear, &TickSpec::Auto, 300.0, true);
+        assert!(ticks.major.len() >= 5);
+        let labels: Vec<String> = ticks.major.iter().map(|t| t.label.clone()).collect();
+        assert_labels_distinct(&labels);
+        let tolerance = smallest_tick_step(&ticks) * 0.5;
+        for tick in &ticks.major {
+            assert!((parse_label(&tick.label) - tick.value).abs() <= tolerance);
+        }
+    }
+
+    #[test]
+    fn step_aware_labels_distinguish_tiny_values() {
+        let values = [0.0, 2e-19, 4e-19, 6e-19, 8e-19, 1e-18];
+        let labels = format_value_labels(&values, true);
+        assert_labels_distinct(&labels);
+        for (label, &value) in labels.iter().zip(&values) {
+            assert!((parse_label(label) - value).abs() <= 1e-19);
+        }
+    }
 
     #[test]
     fn linear_auto_ticks_pick_nice_steps_and_unicode_minus() {

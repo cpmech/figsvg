@@ -11,6 +11,7 @@ use crate::geom::{Pt, Rect};
 use crate::math::estimate_rich_width;
 use crate::plot::axes::DataMap;
 use crate::plot::colormap::Colormap;
+use crate::plot::ticks::step_decimals;
 use crate::style::{Color, LineStyle, StrError, Stroke, CURVE_PX, GRAY_MID, HAIRLINE_PX, LABEL_PX, MEDIUM_PX, TICK_PX};
 
 /// Placement of a [`ContourPlot`] or shared [`Figure`](crate::Figure) colorbar.
@@ -341,10 +342,9 @@ impl ContourPlot {
                     (Some(&a), Some(&b)) => (b - a).abs(),
                     _ => 0.0,
                 };
-                let max_tick_w = levels
-                    .iter()
-                    .map(|&v| estimate_rich_width(&self.format_cb_level(v, span), TICK_PX))
-                    .fold(18.0_f64, f64::max);
+                let zero_tol = if span > 0.0 && span.is_finite() { span * 1e-9 } else { 0.0 };
+                let labels = self.format_cb_labels(levels, zero_tol);
+                let max_tick_w = labels.iter().map(|label| estimate_rich_width(label, TICK_PX)).fold(18.0_f64, f64::max);
                 let label_w = if self.colorbar_label.is_empty() { 0.0 } else { LABEL_PX * 1.45 + 4.0 };
                 // gap (7) + bar (9.5) + tick (3.5) + gap (3) + ticks + label
                 7.0 + 9.5 + 6.5 + max_tick_w + label_w
@@ -392,36 +392,21 @@ impl ContourPlot {
         }
     }
 
-    /// Formats a colorbar tick value honoring `colorbar_scientific` and `colorbar_decimals`.
-    fn format_cb_level(&self, v: f64, span: f64) -> String {
-        let zero_tol = if span > 0.0 && span.is_finite() { span * 1e-9 } else { 0.0 };
-        let clean = if v.abs() <= zero_tol { 0.0 } else { v };
+    /// Formats a batch of colorbar tick values honoring `colorbar_scientific` and `colorbar_decimals`.
+    fn format_cb_labels(&self, values: &[f64], zero_tol: f64) -> Vec<String> {
+        let clean: Vec<f64> = values.iter().map(|&v| if v.abs() <= zero_tol { 0.0 } else { v }).collect();
         if self.colorbar_scientific {
-            if clean == 0.0 {
-                return "0".to_string();
-            }
-            let neg = clean < 0.0;
-            let abs_v = clean.abs();
-            let mut exp = abs_v.log10().floor() as i32;
-            let mut mantissa = abs_v / 10.0_f64.powi(exp);
-            let dec = self.colorbar_decimals.unwrap_or(1);
-            let step = 10.0_f64.powi(-(dec as i32));
-            if mantissa >= 10.0 - 0.5 * step {
-                mantissa /= 10.0;
-                exp += 1;
-            }
-            let sign = if neg { "−" } else { "" };
-            return format!("${sign}{mantissa:.dec$}\\times 10^{{{exp}}}$");
+            let decimals = self.colorbar_decimals.unwrap_or(1);
+            return clean.iter().map(|&v| format_cb_scientific(v, decimals)).collect();
         }
         if let Some(d) = self.colorbar_decimals {
-            if clean < 0.0 {
-                format!("−{:.d$}", clean.abs())
-            } else {
-                format!("{clean:.d$}")
-            }
-        } else {
-            format_level(clean)
+            return clean
+                .iter()
+                .map(|&v| if v < 0.0 { format!("−{:.d$}", v.abs()) } else { format!("{v:.d$}") })
+                .collect();
         }
+        let scientific = step_aware_scientific(&clean);
+        crate::plot::ticks::format_value_labels(&clean, scientific)
     }
 
     /// Computes shared contour levels across multiple contour panels (for [`Figure::shared_colorbar`](crate::Figure::shared_colorbar)).
@@ -614,7 +599,8 @@ impl ContourPlot {
         let mut label_anchors: Vec<(Pt, String)> = Vec::new();
         if self.lines {
             let tol = contour_chain_tol(map);
-            for &level in levels {
+            let level_labels = format_levels(levels, 0.0);
+            for (level_idx, &level) in levels.iter().enumerate() {
                 if self.selected_level.is_some_and(|sel| (sel - level).abs() < 1e-12) {
                     continue;
                 }
@@ -638,7 +624,9 @@ impl ContourPlot {
                     }
                 }
                 if let Some((_, pt)) = best_label_pt {
-                    label_anchors.push((pt, format_level(level)));
+                    if let Some(label) = level_labels.get(level_idx) {
+                        label_anchors.push((pt, label.clone()));
+                    }
                 }
             }
         }
@@ -736,7 +724,7 @@ impl ContourPlot {
 
                 let max_ticks = ((bar_h / 20.0).floor() as usize).clamp(2, levels.len());
                 let stride = (levels.len().saturating_sub(1)).div_ceil(max_ticks.saturating_sub(1).max(1)).max(1);
-                let mut max_tick_w = 0.0_f64;
+                let mut drawn: Vec<(f64, f64)> = Vec::new();
                 let mut last_tick_py: Option<f64> = None;
 
                 for (i, &lv) in levels.iter().enumerate() {
@@ -754,11 +742,17 @@ impl ContourPlot {
                     let frac = i as f64 / (levels.len() - 1) as f64;
                     let py = bar_y + bar_h * (1.0 - frac);
                     last_tick_py = Some(py);
+                    drawn.push((lv, py));
+                }
+
+                let values: Vec<f64> = drawn.iter().map(|&(value, _)| value).collect();
+                let labels = self.format_cb_labels(&values, span * 1e-9);
+                let mut max_tick_w = 0.0_f64;
+                for (&(_, py), label) in drawn.iter().zip(&labels) {
                     canvas.line([bar_x + bar_w, py], [bar_x + bar_w + 3.5, py], &tick_stroke);
-                    let lbl = self.format_cb_level(lv, span);
-                    max_tick_w = max_tick_w.max(estimate_rich_width(&lbl, TICK_PX));
+                    max_tick_w = max_tick_w.max(estimate_rich_width(label, TICK_PX));
                     canvas.rich_text(
-                        &lbl,
+                        label,
                         [bar_x + bar_w + 6.0, py + TICK_PX * 0.30],
                         TICK_PX,
                         Anchor::StartBaseline,
@@ -801,7 +795,7 @@ impl ContourPlot {
 
                 let max_ticks = ((bar_h / 20.0).floor() as usize).clamp(2, levels.len());
                 let stride = (levels.len().saturating_sub(1)).div_ceil(max_ticks.saturating_sub(1).max(1)).max(1);
-                let mut max_tick_w = 0.0_f64;
+                let mut drawn: Vec<(f64, f64)> = Vec::new();
 
                 for (i, &lv) in levels.iter().enumerate() {
                     if i != 0 && i % stride != 0 && i != levels.len() - 1 {
@@ -809,10 +803,16 @@ impl ContourPlot {
                     }
                     let frac = i as f64 / (levels.len() - 1) as f64;
                     let py = bar_y + bar_h * (1.0 - frac);
+                    drawn.push((lv, py));
+                }
+
+                let values: Vec<f64> = drawn.iter().map(|&(value, _)| value).collect();
+                let labels = self.format_cb_labels(&values, span * 1e-9);
+                let mut max_tick_w = 0.0_f64;
+                for (&(_, py), label) in drawn.iter().zip(&labels) {
                     canvas.line([bar_x, py], [bar_x - 3.5, py], &tick_stroke);
-                    let lbl = self.format_cb_level(lv, span);
-                    max_tick_w = max_tick_w.max(estimate_rich_width(&lbl, TICK_PX));
-                    canvas.rich_text(&lbl, [bar_x - 6.0, py + TICK_PX * 0.30], TICK_PX, Anchor::EndBaseline, Color::BLACK);
+                    max_tick_w = max_tick_w.max(estimate_rich_width(label, TICK_PX));
+                    canvas.rich_text(label, [bar_x - 6.0, py + TICK_PX * 0.30], TICK_PX, Anchor::EndBaseline, Color::BLACK);
                 }
 
                 if !self.colorbar_label.is_empty() {
@@ -855,17 +855,23 @@ impl ContourPlot {
 
                 let max_ticks = ((bar_w / 42.0).floor() as usize).clamp(2, levels.len());
                 let stride = (levels.len().saturating_sub(1)).div_ceil(max_ticks.saturating_sub(1).max(1)).max(1);
+                let mut drawn: Vec<(f64, f64)> = Vec::new();
                 for (i, &lv) in levels.iter().enumerate() {
                     if i != 0 && i % stride != 0 && i != levels.len() - 1 {
                         continue;
                     }
                     let frac = i as f64 / (levels.len() - 1) as f64;
                     let px = bar_x + bar_w * frac;
-                    let lbl = self.format_cb_level(lv, span);
+                    drawn.push((lv, px));
+                }
+
+                let values: Vec<f64> = drawn.iter().map(|&(value, _)| value).collect();
+                let labels = self.format_cb_labels(&values, span * 1e-9);
+                for (&(_, px), label) in drawn.iter().zip(&labels) {
                     if is_bottom {
                         canvas.line([px, bar_y + bar_h], [px, bar_y + bar_h + 3.5], &tick_stroke);
                         canvas.rich_text(
-                            &lbl,
+                            label,
                             [px, bar_y + bar_h + 3.5 + TICK_PX * 1.02],
                             TICK_PX,
                             Anchor::MiddleBaseline,
@@ -873,7 +879,7 @@ impl ContourPlot {
                         );
                     } else {
                         canvas.line([px, bar_y], [px, bar_y - 3.5], &tick_stroke);
-                        canvas.rich_text(&lbl, [px, bar_y - 5.5], TICK_PX, Anchor::MiddleBaseline, Color::BLACK);
+                        canvas.rich_text(label, [px, bar_y - 5.5], TICK_PX, Anchor::MiddleBaseline, Color::BLACK);
                     }
                 }
 
@@ -1131,38 +1137,224 @@ fn nice_levels(zlo: f64, zhi: f64, target: usize) -> Vec<f64> {
     out
 }
 
-fn format_level(v: f64) -> String {
-    let clean = if v.abs() < 1e-12 { 0.0 } else { v };
-    let negative = clean < 0.0;
-    let abs_v = clean.abs();
-    let mut s = if abs_v >= 100.0 {
-        format!("{abs_v:.0}")
-    } else if abs_v >= 1.0 {
-        format!("{abs_v:.2}")
-    } else {
-        format!("{abs_v:.3}")
-    };
-    if s.contains('.') {
-        while s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
+/// Formats contour level values with step-aware precision and optional zero snapping.
+fn format_levels(levels: &[f64], zero_tol: f64) -> Vec<String> {
+    let cleaned: Vec<f64> = levels.iter().map(|&v| if v.abs() <= zero_tol { 0.0 } else { v }).collect();
+    let scientific = step_aware_scientific(&cleaned);
+    crate::plot::ticks::format_value_labels(&cleaned, scientific)
+}
+
+/// Returns whether the smallest positive adjacent step needs more than six fixed decimals.
+fn step_aware_scientific(values: &[f64]) -> bool {
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let mut step = f64::INFINITY;
+    for pair in sorted.windows(2) {
+        let diff = pair[1] - pair[0];
+        if diff.is_finite() && diff > 0.0 {
+            step = step.min(diff);
         }
     }
-    if s == "0" {
-        s
-    } else if negative {
-        format!("−{s}")
-    } else {
-        s
+    step.is_finite() && step_decimals(step) > 6
+}
+
+/// Formats one colorbar value in inline math scientific notation exactly as configured today.
+fn format_cb_scientific(value: f64, decimals: usize) -> String {
+    if value == 0.0 {
+        return "0".to_string();
     }
+    let negative = value < 0.0;
+    let abs_v = value.abs();
+    let mut exp = abs_v.log10().floor() as i32;
+    let mut mantissa = abs_v / 10.0_f64.powi(exp);
+    let step = 10.0_f64.powi(-(decimals as i32));
+    if mantissa >= 10.0 - 0.5 * step {
+        mantissa /= 10.0;
+        exp += 1;
+    }
+    let sign = if negative { "−" } else { "" };
+    format!("${sign}{mantissa:.decimals$}\\times 10^{{{exp}}}$")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::geom::sample_grid;
+    use crate::Axes;
+
+    /// Returns the value of attribute `name` in an SVG opening tag.
+    fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let pattern = format!(" {name}=\"");
+        let start = tag.find(&pattern)? + pattern.len();
+        let rest = &tag[start..];
+        let end = rest.find('"')?;
+        Some(&rest[..end])
+    }
+
+    /// Returns the opening tags of every element named `name`.
+    fn element_tags<'a>(svg: &'a str, name: &str) -> Vec<&'a str> {
+        let open = format!("<{name} ");
+        let mut tags = Vec::new();
+        let mut offset = 0;
+        while let Some(found) = svg[offset..].find(&open) {
+            let start = offset + found;
+            let Some(end) = svg[start..].find('>') else {
+                break;
+            };
+            tags.push(&svg[start..start + end + 1]);
+            offset = start + end + 1;
+        }
+        tags
+    }
+
+    /// Returns the inner content of every element named `name`.
+    fn element_contents<'a>(svg: &'a str, name: &str) -> Vec<&'a str> {
+        let open = format!("<{name} ");
+        let close = format!("</{name}>");
+        let mut contents = Vec::new();
+        let mut offset = 0;
+        while let Some(found) = svg[offset..].find(&open) {
+            let start = offset + found;
+            let Some(open_end) = svg[start..].find('>') else {
+                break;
+            };
+            let body_start = start + open_end + 1;
+            let Some(close_rel) = svg[body_start..].find(&close) else {
+                break;
+            };
+            contents.push(&svg[body_start..body_start + close_rel]);
+            offset = body_start + close_rel + close.len();
+        }
+        contents
+    }
+
+    /// Strips nested SVG tags so that text and `tspan` content can be read as one string.
+    fn strip_tags(text: &str) -> String {
+        let mut out = String::new();
+        let mut in_tag = false;
+        for ch in text.chars() {
+            match ch {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => out.push(ch),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Parses a plain or inline-math scientific level label back into a number.
+    fn parse_level_label(label: &str) -> f64 {
+        let mut text = label.trim();
+        let mut sign = 1.0;
+        if let Some(rest) = text.strip_prefix('−') {
+            sign = -1.0;
+            text = rest;
+        }
+        if let Some(rest) = text.strip_prefix('$').and_then(|s| s.strip_suffix('$')) {
+            text = rest;
+        }
+        if let Some(exp_text) = text.strip_prefix("10^{").and_then(|s| s.strip_suffix('}')) {
+            return sign * 10.0_f64.powi(exp_text.parse::<i32>().unwrap());
+        }
+        if let Some((mantissa, exp_text)) = text.split_once(" \\times 10^{") {
+            let exp_text = exp_text.strip_suffix('}').unwrap();
+            let mantissa: f64 = mantissa.parse().unwrap();
+            let exp: i32 = exp_text.parse().unwrap();
+            return sign * mantissa * 10.0_f64.powi(exp);
+        }
+        sign * text.parse::<f64>().unwrap()
+    }
+
+    /// Samples a field, formats its resolved levels, and checks distinct, faithful labels.
+    fn check_level_labels(offset: f64, scale: f64, x_coeff: f64, y_coeff: f64) -> (Vec<f64>, Vec<String>) {
+        let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |x, y| offset + scale * (x_coeff * x + y_coeff * y));
+        let cp = ContourPlot::from_grid(&xs, &ys, &zs);
+        let levels = cp.resolved_levels();
+        let labels = format_levels(&levels, 0.0);
+        assert_eq!(labels.len(), levels.len());
+        assert!(labels.len() >= 7);
+        assert!(levels.windows(2).all(|w| w[1] > w[0]));
+        for (i, a) in labels.iter().enumerate() {
+            for b in &labels[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        let step = levels.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+        assert!(step.is_finite());
+        for (label, &level) in labels.iter().zip(&levels) {
+            assert!((parse_level_label(label) - level).abs() <= step * 0.5);
+        }
+        (levels, labels)
+    }
+
+    #[test]
+    fn contour_level_labels_are_step_aware() {
+        check_level_labels(1e-4, 1e-4, 1.0, 2.0);
+
+        let (levels, _) = check_level_labels(1e6, 1.0, 1.0, 2.0);
+        assert!(levels.windows(2).all(|w| w[1] > w[0]));
+
+        let (_, labels) = check_level_labels(0.0, 1e-18, 1.0, 1.0);
+        assert!(labels.iter().any(|label| label.contains("10^{")));
+    }
+
+    #[test]
+    fn colorbar_labels_for_tiny_field_are_distinct() {
+        let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |x, y| 1e-4 * (1.0 + x + 2.0 * y));
+        let cp = ContourPlot::from_grid(&xs, &ys, &zs);
+        let levels = cp.resolved_levels();
+
+        let mut axes = Axes::new();
+        axes.contour(&xs, &ys, &zs).filled(true).lines(false).colorbar(true);
+        let svg = axes.finish(460.0, 340.0);
+
+        let mut band_x = None;
+        for tag in element_tags(&svg, "rect") {
+            if attr_value(tag, "width") != Some("9.5") {
+                continue;
+            }
+            if attr_value(tag, "fill").is_none_or(|fill| fill == "none") {
+                continue;
+            }
+            band_x = attr_value(tag, "x").and_then(|value| value.parse::<f64>().ok());
+            break;
+        }
+        let band_x = band_x.expect("colorbar band rectangle");
+
+        let tags = element_tags(&svg, "text");
+        let contents = element_contents(&svg, "text");
+        assert_eq!(tags.len(), contents.len());
+        let mut texts = Vec::new();
+        let mut parsed = Vec::new();
+        for (tag, content) in tags.iter().zip(contents) {
+            let x = attr_value(tag, "x")
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(f64::NEG_INFINITY);
+            if x <= band_x + 9.5 {
+                continue;
+            }
+            let text = strip_tags(content).trim().to_string();
+            let Some(value) = text.replace('−', "-").parse::<f64>().ok() else {
+                continue;
+            };
+            texts.push(text);
+            parsed.push(value);
+        }
+
+        assert!(texts.len() >= 7, "found only {} colorbar labels", texts.len());
+        for (i, a) in texts.iter().enumerate() {
+            for b in &texts[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        let step = levels.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+        assert!(step.is_finite());
+        for value in parsed {
+            let nearest = levels.iter().map(|&level| (level - value).abs()).fold(f64::INFINITY, f64::min);
+            assert!(nearest <= step * 0.5);
+        }
+    }
 
     #[test]
     fn grid_and_tri_contours_produce_deterministic_bands_and_lines() {
@@ -1208,8 +1400,8 @@ mod tests {
         assert!(polyline_midpoint(&[[0.0, 0.0]]).is_none());
         assert!(polyline_midpoint(&[[1.0, 1.0], [1.0, 1.0]]).is_none());
         assert!(!nice_levels(0.0, 3.0, 10).is_empty());
-        assert_eq!(format_level(125.0), "125");
-        assert_eq!(format_level(-250.0), "−250");
-        assert_eq!(format_level(0.0), "0");
+        assert_eq!(format_levels(&[125.0], 0.0), vec!["125".to_string()]);
+        assert_eq!(format_levels(&[-250.0], 0.0), vec!["−250".to_string()]);
+        assert_eq!(format_levels(&[0.0], 0.0), vec!["0".to_string()]);
     }
 }
