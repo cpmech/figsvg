@@ -701,6 +701,113 @@ mod tests {
     }
 
     #[test]
+    fn format_value_labels_covers_single_extreme_and_fallback_sets() {
+        // A single value has no neighbor; each magnitude picks its own representation.
+        let tiny = format_value_labels(&[4.2e-4], false);
+        assert_eq!(tiny.len(), 1);
+        assert!(tiny[0].contains("10^{"));
+        assert!((parse_label(&tiny[0]) - 4.2e-4).abs() < 1e-18);
+
+        let mid = format_value_labels(&[0.5], false);
+        assert_eq!(mid, vec!["0.5".to_string()]);
+
+        let big = format_value_labels(&[1.0e5], false);
+        assert!(big[0].contains("10^{5}"));
+        assert_eq!(parse_label(&big[0]), 1.0e5);
+
+        assert_eq!(format_value_labels(&[0.0], false), vec!["0".to_string()]);
+        assert_eq!(format_value_labels(&[f64::NAN], false), vec!["0".to_string()]);
+        assert_eq!(format_value_labels(&[], false), Vec::<String>::new());
+        assert_eq!(format_value_labels(&[1.0, 2.0], false), vec!["1".to_string(), "2".to_string()]);
+
+        // A large offset with a small step keeps every label distinct and faithful.
+        let offset = [1.0e5, 1.0e5 + 1.0, 1.0e5 + 2.0];
+        let labels = format_value_labels(&offset, true);
+        assert_labels_distinct(&labels);
+        for (label, value) in labels.iter().zip(offset) {
+            assert!((parse_label(label) - value).abs() <= 0.5);
+        }
+
+        // Scientific mantissas cannot separate these neighbors, so the fixed fallback is used.
+        let a = 1.0e20_f64;
+        let b = a + 1.0e6;
+        assert_ne!(a, b);
+        let fallback = format_value_labels(&[a, b], true);
+        assert_eq!(fallback.len(), 2);
+        assert_labels_distinct(&fallback);
+        assert!((parse_label(&fallback[0]) - a).abs() <= 5.0e5);
+        assert!((parse_label(&fallback[1]) - b).abs() <= 5.0e5);
+        assert!(scientific_labels_between(&[a, b], b - a, 0, 9).is_none());
+        assert!(fixed_labels_between(&[a, b], b - a, 7, 17).is_some());
+        assert!(fixed_labels_between(&[f64::NAN], 1.0, 7, 17).is_some());
+
+        // Subnormal values underflow the scientific path and cannot be separated at 17 fixed
+        // decimals either, so the final finite fallback runs.
+        let unresolvable = [5.0e-324, 1.0e-323];
+        assert_eq!(format_value_labels(&unresolvable, true), vec!["0".to_string(), "0".to_string()]);
+        assert!(fixed_labels_between(&unresolvable, 5.0e-324, 7, 17).is_none());
+        assert_eq!(parse_label("−$10^{2}$"), -100.0);
+    }
+
+    #[test]
+    fn step_and_count_specs_cover_decimals_minor_ticks_and_log_promotion() {
+        // Fixed decimals plus minor ticks: even minor candidates coincide with majors and are skipped.
+        let ticks = generate_ticks(
+            0.0,
+            10.0,
+            Scale::Linear,
+            &TickSpec::Step {
+                major: 2.0,
+                minor: Some(1.0),
+                decimals: Some(1),
+            },
+            300.0,
+            false,
+        );
+        let labels: Vec<&str> = ticks.major.iter().map(|tick| tick.label.as_str()).collect();
+        assert_eq!(labels, vec!["0.0", "2.0", "4.0", "6.0", "8.0", "10.0"]);
+        assert_eq!(ticks.minor, vec![1.0, 3.0, 5.0, 7.0, 9.0]);
+
+        // Count on a log scale with a stride larger than one decade.
+        let log = generate_ticks(1.0, 1.0e4, Scale::Log10, &TickSpec::Count(2), 300.0, false);
+        let values: Vec<f64> = log.major.iter().map(|tick| tick.value).collect();
+        assert_eq!(values, vec![1.0, 100.0, 1.0e4]);
+        assert!(log.minor.is_empty());
+
+        // A sub-decade range below 1e-3 promotes 2x and 5x with scientific labels.
+        let low = generate_ticks(1.0e-4, 5.0e-4, Scale::Log10, &TickSpec::Auto, 300.0, false);
+        assert!(low.major.iter().any(|tick| tick.label == "$10^{-4}$"));
+        assert!(low.major.iter().any(|tick| tick.label.contains("2 \\times 10^{-4}")));
+        assert!(low.major.iter().any(|tick| tick.label.contains("5 \\times 10^{-4}")));
+        assert!(!low.minor.is_empty());
+    }
+
+    #[test]
+    fn numeric_formatting_helpers_cover_scientific_and_trimming_branches() {
+        assert_eq!(format_half_pi(0), "0");
+        assert_eq!(format_half_pi(1), "$\\frac{\\pi}{2}$");
+        assert_eq!(format_half_pi(2), "$\\pi$");
+        assert_eq!(format_half_pi(-2), "−$\\pi$");
+        assert_eq!(format_half_pi(3), "$\\frac{3\\pi}{2}$");
+
+        assert_eq!(format_trimmed(f64::NAN, 3), "0");
+        assert_eq!(format_trimmed(-1.5, 1), "−1.5");
+        assert_eq!(format_clean(1.0, 1), "1");
+        assert_eq!(format_clean(-2.5, 1), "−2.5");
+        assert_eq!(format_clean(0.0, 0), "0");
+        assert_eq!(format_scientific_at(0.0, 2), "0");
+        assert_eq!(format_scientific_at(f64::INFINITY, 2), "0");
+        // A subnormal value underflows the power of ten and falls back to fixed formatting.
+        assert_eq!(format_scientific_at(5.0e-324, 2), "0");
+
+        assert_eq!(parse_label_value("1 \\times 10^{3"), None);
+        assert_eq!(parse_label_value("not a number"), None);
+        assert_eq!(parse_label_value("$10^{2}$"), Some(100.0));
+        // Duplicate values have no positive step, so the single-value path handles them.
+        assert_eq!(format_value_labels(&[1.0, 1.0], false), vec!["1".to_string(), "1".to_string()]);
+    }
+
+    #[test]
     fn scientific_notation_triggers_for_extreme_ranges() {
         let ticks = generate_ticks(0.0, 2.0e6, Scale::Linear, &TickSpec::Count(5), 260.0, false);
         assert!(ticks.major.iter().any(|t| t.label.contains("10^{6}")));

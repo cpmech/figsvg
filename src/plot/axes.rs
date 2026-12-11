@@ -3082,4 +3082,32 @@ mod tests {
         let pr = ax2.resolve_plot_rect(Rect::new(0.0, 0.0, 300.0, 200.0)).expect("valid rect");
         assert!(pr.width > 100.0 && pr.height > 100.0);
     }
+
+    #[test]
+    fn degenerate_margin_and_clip_helpers_are_covered() {
+        let ax = Axes::new();
+        assert_eq!(
+            ax.compute_natural_margins(Rect::new(0.0, 0.0, 1.0, 1.0), RenderOptions::default()),
+            (0.0, 0.0)
+        );
+
+        let opts = RenderOptions {
+            shared_xlim: Some((f64::NAN, 1.0)),
+            shared_ylim: Some((1.0, 0.0)),
+            ..RenderOptions::default()
+        };
+        let _ = ax.compute_natural_margins(Rect::new(0.0, 0.0, 100.0, 80.0), opts);
+        let mut canvas = Canvas::new(120.0, 100.0);
+        ax.render_to_with_options(&mut canvas, Rect::new(0.0, 0.0, 100.0, 80.0), opts);
+
+        let (lo, hi) = pad_range(0.0, f64::MIN_POSITIVE, Scale::Linear, 0.05);
+        assert!(lo <= 0.0 && hi > 0.0);
+
+        let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(clip_infinite_line([-10.0, 50.0], [110.0, 50.0], rect), Some(([0.0, 50.0], [100.0, 50.0])));
+
+        let mut blank = Canvas::new(80.0, 60.0);
+        draw_multiline_rich(&mut blank, "", [10.0, 10.0], 9.0, Anchor::StartBaseline, Color::BLACK, false);
+        assert!(!blank.finish().contains("<text "));
+    }
 }

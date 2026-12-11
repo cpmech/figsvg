@@ -8,7 +8,7 @@ repository = "https://github.com/cpmech/figsvg"
 readme = "README.md"
 keywords = ["svg", "plot", "figure", "drawing", "diagram"]
 categories = ["visualization", "graphics"]
-exclude = [".codegraph/", ".dockerignore", ".github/", ".vscode/", "AGENTS.md", "assets/", "zdocker/", "zscripts/"]
+exclude = [".codegraph/", ".dockerignore", ".github/", ".vscode/", "AGENTS.md", "assets/", "NOTE-FOR-REVIEWER.md", "zdocker/", "zscripts/"]
 
 [dependencies]
 

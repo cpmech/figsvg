@@ -585,4 +585,10 @@ mod tests {
         assert_eq!(panel_letter(27), "(ab)");
         assert_eq!(panel_letter(52), "(ba)");
     }
+
+    #[test]
+    fn shared_group_limits_reject_empty_groups() {
+        assert_eq!(shared_group_limits(&[], Scale::Linear, true), None);
+        assert_eq!(shared_group_limits(&[], Scale::Log10, false), None);
+    }
 }

@@ -1395,4 +1395,245 @@ mod tests {
         assert_eq!(table.column("eps").unwrap(), vec![0.0, 0.1, 0.2]);
         assert_eq!(table.column("2").unwrap(), vec![0.0, 45.0, 70.0]);
     }
+
+    #[test]
+    fn invalid_specs_report_actionable_errors() {
+        let cases: &[(&str, &str)] = &[
+            (
+                r#"{"panels":[{"series":[{"type":"contour","xs":[0,1],"ys":[0,1],"zs":[0,1,1,2],"colormap":"notacolormap"}]}]}"#,
+                "colormap",
+            ),
+            (
+                r#"{"panels":[{"series":[{"type":"line","x":[0],"y":[0],"color":"notacolor"}]}]}"#,
+                "color",
+            ),
+            (r#"{"panels":[{"series":[{"type":"line","x":[0],"y":[0],"style":"wavy"}]}]}"#, "style"),
+            (r#"{"panels":[{"series":[{"type":"line","x":[0],"y":[0],"marker":"??"}]}]}"#, "marker"),
+            (r#"{"panels":[{"legend":"nowhere"}]}"#, "legend position"),
+            (r#"{"panels":[{"ticks_x":"sometimes"}]}"#, "tick spec"),
+            (
+                r#"{"panels":[{"series":[{"type":"contour","ys":[0,1],"zs":[0,1,1,2]}]}]}"#,
+                "requires `xs`",
+            ),
+            (
+                r#"{"panels":[{"series":[{"type":"contour","xs":[0,1],"zs":[0,1,1,2]}]}]}"#,
+                "requires `ys`",
+            ),
+            (r#"{"panels":[{"series":[{"type":"contour","xs":[0,1],"ys":[0,1]}]}]}"#, "requires `zs`"),
+            (r#"{"panels":[{"series":[{"type":"bar"}]}]}"#, "bar requires `values`"),
+            (r#"{"panels":[{"series":[{"type":"hist"}]}]}"#, "hist requires `values`"),
+            (
+                r#"{"panels":[{"series":[{"type":"slope_icon","x":0,"y":0}]}]}"#,
+                "slope_icon requires `slope`",
+            ),
+            (
+                r#"{"panels":[{"series":[{"type":"inset","series":[{"type":"line","x":[0]}]}]}]}"#,
+                "series[0]",
+            ),
+            (
+                r#"{"panels":[{"series":[{"type":"fill_between","y1":[0]}]}]}"#,
+                "fill_between requires `x`",
+            ),
+            (r#"{"panels":[{"series":[{"type":"fill_between","x":[0]}]}]}"#, "requires `y1`"),
+            (
+                r#"{"panels":[{"series":[{"type":"fill_between","x":[0],"y1":[0],"color":"bad"}]}]}"#,
+                "color",
+            ),
+            (r#"{"panels":[{"series":[{"type":"bar","values":[1],"color":"bad"}]}]}"#, "color"),
+            (r#"{"panels":[{"series":[{"type":"bar","values":[1],"colors":["bad"]}]}]}"#, "colors"),
+            (r#"{"panels":[{"series":[{"type":"hist","values":[1],"color":"bad"}]}]}"#, "color"),
+            (r#"{"panels":[{"series":[{"type":"hist","values":[1],"colors":["bad"]}]}]}"#, "colors"),
+            (
+                r#"{"panels":[{"series":[{"type":"contour","xs":[0,1],"ys":[0,1],"zs":[0,1,1,2],"colors":["bad"]}]}]}"#,
+                "colors",
+            ),
+            (
+                r#"{"panels":[{"series":[{"type":"contour","xs":[0,1],"ys":[0,1],"zs":[0,1,1,2],"line_color":"bad"}]}]}"#,
+                "line_color",
+            ),
+            (
+                r#"{"panels":[{"series":[{"type":"contour","xs":[0,1],"ys":[0,1],"zs":[0,1,1,2],"line_style":"bad"}]}]}"#,
+                "line_style",
+            ),
+            (
+                r#"{"panels":[{"series":[{"type":"contour","xs":[0,1],"ys":[0,1],"zs":[0,1,1,2],"selected_level":1,"selected_color":"bad"}]}]}"#,
+                "selected_color",
+            ),
+            (r#"{"panels":[{"series":[{"type":"slope_icon","slope":1,"y":0}]}]}"#, "requires `x`"),
+            (r#"{"panels":[{"series":[{"type":"slope_icon","slope":1,"x":0}]}]}"#, "requires `y`"),
+            (
+                r#"{"panels":[{"series":[{"type":"text","x":0,"y":0,"text":"a","color":"bad"}]}]}"#,
+                "color",
+            ),
+            (r#"{"panels":[{"series":[{"type":"hline","y":0,"color":"bad"}]}]}"#, "color"),
+            (r#"{"panels":[{"series":[{"type":"vline","x":0,"style":"bad"}]}]}"#, "style"),
+            (r#"{"panels":[{"series":[{"type":"grid_2d","xlim":[0,1]}]}]}"#, "requires `ylim`"),
+            (r#"{"panels":[{"series":[{"type":"circle","cy":0,"r":1}]}]}"#, "requires `cx`"),
+            (r#"{"panels":[{"series":[{"type":"rect","x":0,"y":0,"height":1}]}]}"#, "requires `width`"),
+            (r#"{"panels":[{"series":[{"type":"text","x":0,"y":0}]}]}"#, "text requires `text`"),
+            (r#"{"panels":[{"series":[{"type":"grid_2d","ylim":[0,1]}]}]}"#, "grid_2d requires `xlim`"),
+            (r#"{"panels":[{"series":[{"type":"mystery"}]}]}"#, "unknown series type"),
+            (r#"{"shared_colorbar":"middle","panels":[]}"#, "shared_colorbar"),
+            (r#"{"background":"notacolor"}"#, "background"),
+            (r#"{"panels":[{"legend":3}]}"#, "legend must be"),
+            (r#"{"panels":[3]}"#, "panel 0 must be"),
+            (r#"[1,2,3]"#, "top-level JSON"),
+            (r#"{"padding":"wide"#, "unterminated"),
+            (r#"["#, "unexpected end"),
+            (r#"{"panels":[{"series":[{"type":"line","csv":"data.csv"}]}]}"#, "csv"),
+        ];
+        for (spec, needle) in cases {
+            let err = render_json(spec).err().unwrap_or_default();
+            assert!(!err.is_empty(), "spec {spec:?} was accepted but must fail");
+            assert!(err.contains(needle), "error {err:?} for {spec:?} does not mention {needle:?}");
+        }
+    }
+
+    #[test]
+    fn accepted_spec_objects_and_csv_parser_branches() {
+        // Ignored grid/gaps lengths, unparseable plot backgrounds, and wrong JSON field types fall
+        // back to the documented defaults instead of failing.
+        let spec = r##"{
+            "width": "wide",
+            "height": 180,
+            "title": 7,
+            "panel_letters": "yes",
+            "grid": [1],
+            "gaps": [9],
+            "background": "none",
+            "shared_colorbar": "left",
+            "share_x": true,
+            "share_y": true,
+            "panels": [
+                {
+                    "xlim": [0],
+                    "ylim": [0, 2, 3],
+                    "plot_background": "notacolor",
+                    "ticks_x": {"step": 1.0, "minor": 0.5, "decimals": 2},
+                    "ticks_y": {"custom": [[0, "A"], [1, 2], [2]]},
+                    "legend": {"pos": "best", "num_col": 2, "frame": false, "font_size": 8.0, "handle_len": 20.0, "title": ""},
+                    "series": [
+                        {"type": "fill_between", "x": [0, 1, 2], "y1": [0, 1, 2], "label": "band", "color": "steel_blue", "alpha": 0.2},
+                        {"type": "fill_between", "x": [0, 1], "y1": [0, 1]},
+                        {"type": "bar", "values": [1.0, 2.0], "label": "bars", "color": "forest", "colors": ["forest", "plum"], "width": 0.5, "horizontal": false, "bottom": [0, 0], "errors": [0.1, 0.2], "alpha": 0.8, "value_labels": "edge"},
+                        {"type": "bar", "values": [1.0, 2.0]},
+                        {"type": "hist", "values": [0, 1, 1, 2], "bins": [0, 1, 2], "label": "h", "color": "slate", "colors": ["slate", "ochre"], "range": [0, 2], "style": "stepfilled", "density": true, "alpha": 0.7, "line_width": 1.0},
+                        {"type": "hist", "values": [0, 1, 2], "bins": "auto"},
+                        {"type": "hist", "values": [0, 1, 2]},
+                        {"type": "text", "x": 0, "y": 1, "text": "plain", "font_size": 9.0, "color": "black", "rotation": 10.0, "boxed": true, "box_alpha": 0.8, "box_radius": 2.0},
+                        {"type": "text", "x": 0, "y": 1, "text": "bare"},
+                        {"type": "line", "x": [0, 1], "y": [0, 1], "style": "none", "alpha": 0.5},
+                        {"type": "inset", "series": [{"type": "line", "x": [0, 1], "y": [0, 1]}]}
+                    ]
+                },
+                {
+                    "series": [
+                        {"type": "contour", "xs": [0, 1], "ys": [0, 1], "zs": [0, 1, 1, 2],
+                         "triangles": [[0, 1], [0, 1, 2, 3], ["a", 0, 1], [0, 1, 2], 5]}
+                    ]
+                }
+            ]
+        }"##;
+        let svg = render_json(spec).expect("accepted fields must render");
+        assert!(svg.contains("width=\"420\""), "bad width must keep the default");
+        assert!(svg.contains("plain"));
+
+        // Private accessors and object helpers reject mismatched JSON shapes.
+        assert_eq!(JsonValue::Bool(true).as_f64(), None);
+        assert_eq!(JsonValue::Num(1.0).as_bool(), None);
+        assert_eq!(JsonValue::Num(1.0).as_str(), None);
+        let mut obj = BTreeMap::new();
+        obj.insert("pair".to_string(), JsonValue::Arr(vec![JsonValue::Num(1.0)]));
+        assert_eq!(obj_f64_pair(&obj, "pair"), None);
+        assert_eq!(obj_f64(&obj, "missing"), None);
+
+        // Tick specifications: scalar strings, numeric counts, step objects, and custom pairs.
+        assert_eq!(parse_tick_spec(&JsonValue::Str("auto".into())), Ok(TickSpec::Auto));
+        assert_eq!(parse_tick_spec(&JsonValue::Str("none".into())), Ok(TickSpec::None));
+        assert_eq!(
+            parse_tick_spec(&JsonValue::Str("pi".into())),
+            Ok(TickSpec::MultipleOfPi { minor_subdivisions: Some(3) })
+        );
+        assert!(parse_tick_spec(&JsonValue::Str("nope".into())).is_err());
+        assert_eq!(parse_tick_spec(&JsonValue::Num(-2.0)), Ok(TickSpec::Count(0)));
+        assert_eq!(parse_tick_spec(&JsonValue::Bool(true)), Err("invalid tick specification".to_string()));
+        let custom = JsonValue::Obj(BTreeMap::from([(
+            "custom".to_string(),
+            JsonValue::Arr(vec![
+                JsonValue::Arr(vec![JsonValue::Num(0.0), JsonValue::Str("A".into())]),
+                JsonValue::Arr(vec![JsonValue::Num(1.0)]),
+                JsonValue::Num(2.0),
+            ]),
+        )]));
+        assert_eq!(parse_tick_spec(&custom), Ok(TickSpec::Custom(vec![(0.0, "A".to_string())])));
+        assert_eq!(parse_tick_spec(&JsonValue::Obj(BTreeMap::new())), Ok(TickSpec::Auto));
+
+        // BOM, quoted delimiters and quotes, headerless numeric indices, and ragged rows.
+        let bom = parse_csv("\u{feff}x,y\n1,2\n3,4\n").expect("BOM csv");
+        assert_eq!(bom.headers, vec!["x", "y"]);
+        assert_eq!(bom.column("y").unwrap(), vec![2.0, 4.0]);
+
+        let quoted = parse_csv("\"a,b\",\"c\"\"d\"\n1,2\n3,4\n").expect("quoted csv");
+        assert_eq!(quoted.headers, vec!["a,b", "c\"d"]);
+        assert_eq!(quoted.column("a,b").unwrap(), vec![1.0, 3.0]);
+
+        let split = split_csv_line("\"line1\nline2\",3", ',');
+        assert_eq!(split, vec!["line1\nline2".to_string(), "3".to_string()]);
+        // Whitespace after a closing quote is ignored without trimming the quoted cell.
+        assert_eq!(split_csv_line("\" a \" , 2", ','), vec![" a ".to_string(), "2".to_string()]);
+
+        let ragged = parse_csv("a,b\n1\n2,3\n").expect("ragged csv");
+        assert_eq!(ragged.columns[0], vec![1.0, 2.0]);
+        assert!(ragged.columns[1][0].is_nan());
+        assert_eq!(ragged.columns[1][1], 3.0);
+        assert!(ragged.column("missing").is_err());
+        assert_eq!(ragged.header_for("99"), "99");
+    }
+
+    #[test]
+    fn malformed_json_reports_specific_parser_errors() {
+        let cases: &[(&str, &str)] = &[
+            (r#"{"a":"\q"}"#, "invalid JSON escape"),
+            (r#"{"a":"\u12"#, "incomplete \\uXXXX escape"),
+            (r#"{"a":"\uZZZZ"}"#, "invalid hex digits"),
+            (r#"{"a":"\uD800"}"#, "unpaired high UTF-16 surrogate"),
+            (r#"{"a":"\uDC00"}"#, "unpaired low UTF-16 surrogate"),
+            (r#"{"a":"\uD800\u0041"}"#, "invalid low UTF-16 surrogate"),
+            ("{\"a\":\"x\ny\"}", "unescaped control character"),
+            (r#"{"a":01}"#, "leading zeros"),
+            (r#"{"a":1.}"#, "expected digit after"),
+            (r#"{"a":1e}"#, "expected exponent digits"),
+            (r#"{"a":tru}"#, "unexpected JSON literal"),
+            (r#"{"a":1e999}"#, "overflows f64"),
+            (r#"{"a" 1}"#, "expected ':'"),
+            (r#"{"a":1 "b":2}"#, "expected ',' or '}'"),
+            (r#"[1 2]"#, "expected ',' or ']'"),
+            (r#"{"a":}"#, "unexpected JSON token"),
+            (r#"{"a":1}}"#, "trailing JSON characters"),
+        ];
+        for (json, needle) in cases {
+            let err = render_json(json).err().unwrap_or_default();
+            assert!(err.contains(needle), "error {err:?} for {json:?} does not mention {needle:?}");
+        }
+    }
+
+    #[test]
+    fn csv_series_resolve_absolute_paths_and_report_missing_columns() {
+        let dir = std::env::temp_dir().join(format!("figsvg_spec_release_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let csv_path = dir.join("data.csv");
+        std::fs::write(&csv_path, "x,y\n0,0\n1,2\n").expect("write csv");
+
+        let absolute = csv_path.to_string_lossy().replace('\\', "/");
+        let spec = format!(r#"{{"panels":[{{"series":[{{"type":"line","csv":"{absolute}","x_col":"x","y_col":"y"}}]}}]}}"#);
+        let svg = render_json_with_base(&spec, Some(&dir)).expect("absolute csv renders");
+        assert!(svg.contains("<polyline "));
+
+        let missing = format!(r#"{{"panels":[{{"series":[{{"type":"line","csv":"{absolute}","x_col":"x","y_col":"missing"}}]}}]}}"#);
+        let err = render_json_with_base(&missing, Some(&dir)).expect_err("missing column must fail");
+        assert!(err.contains("CSV column `missing` not found"), "unexpected error: {err}");
+
+        let _ = std::fs::remove_file(&csv_path);
+        let _ = std::fs::remove_dir(&dir);
+    }
 }

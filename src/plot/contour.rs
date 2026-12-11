@@ -1759,9 +1759,7 @@ mod tests {
                 best = Some((area, bbox));
             }
         }
-        let Some((area, bbox)) = best else {
-            panic!("expected a filled constant-band path");
-        };
+        let (area, bbox) = best.unwrap_or((0.0, 0.0));
         assert!(area > 0.0, "constant band path has no area");
         assert!((area - bbox).abs() <= bbox * 0.01, "band area {area} differs from bbox area {bbox}");
 
@@ -1827,10 +1825,112 @@ mod tests {
         let svg = axes.finish(420.0, 320.0);
 
         assert!(element_tags(&svg, "path").is_empty(), "a constant field without fill must not draw paths");
+        let mut drew_band = false;
         for tag in element_tags(&svg, "rect") {
-            if attr_value(tag, "width") == Some("9.5") && attr_value(tag, "fill").is_some_and(|fill| fill != "none") {
-                panic!("a constant field without fill must not draw a colorbar band");
-            }
+            drew_band |= attr_value(tag, "width") == Some("9.5") && attr_value(tag, "fill").is_some_and(|fill| fill != "none");
         }
+        assert!(!drew_band, "a constant field without fill must not draw a colorbar band");
+    }
+
+    #[test]
+    fn svg_path_helpers_cover_malformed_and_multisubpath_inputs() {
+        assert!(element_tags("<text x", "text").is_empty());
+        assert!(element_contents("<text x", "text").is_empty());
+        assert!(element_contents("<text x>body", "text").is_empty());
+        assert_eq!(strip_tags("<b>a</b>c"), "ac");
+
+        let (area, bbox) = path_area_metrics("M 0 0 L 1 0 L 1 1 M 2 2 L 3 2 L 3 3 X 9");
+        assert!(area > 0.0 && bbox > 0.0);
+        assert_eq!(path_area_metrics("X 1 2"), (0.0, 0.0));
+        assert_eq!(shoelace_area(&[[0.0, 0.0], [1.0, 1.0]]), 0.0);
+        assert_eq!(parse_level_label("−$10^{2}$"), -100.0);
+    }
+
+    #[test]
+    fn internal_helpers_cover_degenerate_bands_colors_and_bounds() {
+        use crate::style::TERRACOTTA;
+        // Non-finite spatial coordinates are skipped when computing bounds.
+        let sparse = ContourPlot::from_grid(&[f64::NAN, 1.0], &[0.0, f64::NAN, 2.0], &[0.0; 6]);
+        assert_eq!(sparse.xy_bounds(), Some((1.0, 1.0, 0.0, 2.0)));
+
+        // A field with no finite values has no scalar bounds or levels.
+        let nan = ContourPlot::from_grid(&[0.0, 1.0], &[0.0, 1.0], &[f64::NAN; 4]);
+        assert!(nan.z_bounds().is_none());
+        assert!(!nan.is_constant_field());
+        assert!(nan.resolved_levels().is_empty());
+
+        let mut cp = ContourPlot::from_grid(&[0.0, 1.0], &[0.0, 1.0], &[42.0; 4]);
+        assert_eq!(cp.band_color(0, &[]), cp.colormap.sample(0.5));
+        assert_eq!(cp.band_color(7, &[0.0, 1.0]), cp.colormap.sample(0.5));
+        assert_eq!(cp.band_color(0, &[5.0, 5.0]), cp.colormap.sample(0.5));
+        assert_eq!(cp.band_color(0, &[0.0, 1.0]), cp.colormap.sample(0.5));
+        assert!(!ContourPlot::levels_are_uniform(&[]));
+        assert!(ContourPlot::levels_are_uniform(&[3.0]));
+        assert!(ContourPlot::levels_are_uniform(&[0.0, 1.0, 2.0]));
+
+        cp.colors(&[TERRACOTTA]);
+        assert_eq!(cp.band_color(0, &[]), TERRACOTTA);
+        assert_eq!(cp.constant_color(), TERRACOTTA);
+
+        // Explicit levels containing only non-finite entries resolve to an empty list.
+        cp.levels(&[f64::NAN]);
+        assert!(cp.resolved_levels().is_empty());
+
+        let empty = ContourPlot::from_grid(&[], &[], &[]);
+        assert!(ContourPlot::unified_levels(&empty, &[&empty]).is_empty());
+
+        // A midpoint below the segment-resolution guard falls back to the middle sample.
+        let tiny_mid = polyline_midpoint(&[[0.0, 0.0], [5.0e-13, 0.0]]);
+        assert_eq!(tiny_mid, Some([5.0e-13, 0.0]));
+        assert!(!step_aware_scientific(&[f64::NAN, 1.0, 2.0]));
+        assert!(!step_aware_scientific(&[1.0, 1.0 + 1e-8]));
+
+        // Constant colorbar labels honor zero, sign, and mantissa rollover.
+        assert_eq!(format_cb_scientific(0.0, 1), "0");
+        assert!(format_cb_scientific(-2.5, 1).contains("−2.5"));
+        assert!(format_cb_scientific(9.99, 1).contains("10^{1}"));
+
+        let mut canvas = Canvas::new(120.0, 120.0);
+        empty.render_constant_colorbar(&mut canvas, Rect::new(10.0, 10.0, 80.0, 80.0), ColorbarPos::Right, 0.0);
+    }
+
+    #[test]
+    fn field_rendering_skips_unmapped_bands_and_mesh_on_grids() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let captured: Rc<RefCell<Option<DataMap>>> = Rc::new(RefCell::new(None));
+        let sink = Rc::clone(&captured);
+        let mut axes = Axes::new();
+        axes.xlim(0.0, 1.0).ylim(0.0, 1.0);
+        axes.draw_overlay(move |_canvas, map| {
+            *sink.borrow_mut() = Some(*map);
+        });
+        axes.plot(&[0.0, 1.0], &[0.0, 1.0]);
+        let svg = axes.finish(240.0, 180.0);
+        assert!(svg.starts_with("<svg "));
+        let map = captured.borrow().expect("overlay captured the data map");
+
+        let mut canvas = Canvas::new(240.0, 180.0);
+        let nan_tris = [[
+            Vert { x: f64::NAN, y: 0.0, z: 0.0 },
+            Vert { x: 0.0, y: 0.0, z: 0.0 },
+            Vert { x: 1.0, y: 1.0, z: 0.0 },
+        ]];
+        let cp = ContourPlot::from_grid(&[0.0, 1.0], &[0.0, 1.0], &[42.0; 4]);
+        cp.render_constant_band(&mut canvas, &map, &nan_tris);
+
+        // `show_mesh` on a rectilinear grid has no triangulation edges to draw.
+        let field = ContourPlot::from_grid(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0, 1.0, 2.0]);
+        field.render_field(&mut canvas, &map, Some(&[100.0, 200.0]));
+        let mut mesh_grid = field.clone();
+        mesh_grid.show_mesh(true);
+        mesh_grid.render_field(&mut canvas, &map, Some(&[0.5, 1.5]));
+
+        // A selected level outside the field has no chains.
+        let mut selected = field.clone();
+        selected.selected_level(99.0);
+        selected.render_field(&mut canvas, &map, Some(&[0.5, 1.5]));
+        assert!(canvas.finish().starts_with("<svg "));
     }
 }

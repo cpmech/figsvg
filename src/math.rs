@@ -1699,6 +1699,17 @@ mod tests {
         let plain = render_rich_text(r"Cost \$50", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK);
         assert!(plain.contains(">Cost $50</text>"));
 
+        // A single plain segment bypasses the standalone-fraction branch.
+        let only_plain = render_rich_text("plain only", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK);
+        assert!(only_plain.contains(">plain only</text>"));
+
+        // Tiny font sizes collapse script and accent deltas to zero, exercising the no-shift paths.
+        assert!(label("x_1^2", 0.001).is_ok());
+        assert!(label(r"\hat{x}", 0.001).is_ok());
+
+        // A delimiter space followed by punctuation is preserved instead of being consumed.
+        assert!(label(r"\alpha  ", 10.0).is_ok());
+
         let fallback = render_rich_text(r"Bad $\notacommand$ ok", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK);
         assert!(fallback.contains("Bad \\notacommand ok"));
     }

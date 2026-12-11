@@ -6,6 +6,37 @@ fn figsvg_bin() -> Command {
 }
 
 #[test]
+fn cli_output_parent_that_is_a_file_fails_with_directory_error() {
+    let dir = std::env::temp_dir().join(format!("figsvg_cli_bad_parent_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"not a directory").expect("write blocker");
+    let output = blocker.join("nested").join("out.svg");
+
+    let mut child = figsvg_bin()
+        .arg("render")
+        .arg("-o")
+        .arg(&output)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn figsvg render");
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(br#"{"panels":[{"series":[{"type":"line","x":[0,1],"y":[0,1]}]}]}"#)
+            .expect("write stdin");
+    }
+    let out = child.wait_with_output().expect("wait figsvg render");
+    assert!(!out.status.success(), "writing under a regular file must fail");
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    assert!(stderr.contains("cannot create directory"), "unexpected stderr: {stderr}");
+
+    let _ = std::fs::remove_file(&blocker);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
 fn cli_schema_outputs_valid_spec_reference() {
     let out = figsvg_bin().arg("schema").output().expect("run figsvg schema");
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
