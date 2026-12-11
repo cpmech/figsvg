@@ -829,6 +829,8 @@ impl Axes {
     }
 
     /// Sets explicit limits `(ymin, ymax)` for the secondary (right-hand) y-axis.
+    ///
+    /// If `ymin > ymax` the pair is swapped, and if they are equal the range expands by 0.5 on each side (linear) or by a factor of two around the value (log).
     pub fn ylim_twinx(&mut self, ymin: f64, ymax: f64) -> &mut Self {
         self.ymin_twinx = ymin.is_finite().then_some(ymin);
         self.ymax_twinx = ymax.is_finite().then_some(ymax);
@@ -875,6 +877,8 @@ impl Axes {
     }
 
     /// Sets explicit x-axis limits `(xmin, xmax)`.
+    ///
+    /// If `xmin > xmax` the pair is swapped, and if they are equal the range expands by 0.5 on each side (linear) or by a factor of two around the value (log).
     pub fn xlim(&mut self, xmin: f64, xmax: f64) -> &mut Self {
         self.xmin = xmin.is_finite().then_some(xmin);
         self.xmax = xmax.is_finite().then_some(xmax);
@@ -882,6 +886,8 @@ impl Axes {
     }
 
     /// Sets explicit y-axis limits `(ymin, ymax)`.
+    ///
+    /// If `ymin > ymax` the pair is swapped, and if they are equal the range expands by 0.5 on each side (linear) or by a factor of two around the value (log).
     pub fn ylim(&mut self, ymin: f64, ymax: f64) -> &mut Self {
         self.ymin = ymin.is_finite().then_some(ymin);
         self.ymax = ymax.is_finite().then_some(ymax);
@@ -1640,13 +1646,17 @@ impl Axes {
         if let Some(v) = self.ymax_twinx {
             ymax = v;
         }
-        if ymin >= ymax {
+        if ymin > ymax {
+            std::mem::swap(&mut ymin, &mut ymax);
+        }
+        if ymin == ymax {
             if self.y_scale_twinx == Scale::Log10 {
                 let base = ymin.max(1e-6);
                 ymin = base * 0.5;
                 ymax = base * 2.0;
             } else {
-                ymax = ymin + 1.0;
+                ymin -= 0.5;
+                ymax += 0.5;
             }
         }
         (ymin, ymax)
@@ -1837,22 +1847,30 @@ impl Axes {
             ymax = v;
         }
 
-        if xmin >= xmax {
+        if xmin > xmax {
+            std::mem::swap(&mut xmin, &mut xmax);
+        }
+        if xmin == xmax {
             if self.x_scale == Scale::Log10 {
                 let base = xmin.max(1e-6);
                 xmin = base * 0.5;
                 xmax = base * 2.0;
             } else {
-                xmax = xmin + 1.0;
+                xmin -= 0.5;
+                xmax += 0.5;
             }
         }
-        if ymin >= ymax {
+        if ymin > ymax {
+            std::mem::swap(&mut ymin, &mut ymax);
+        }
+        if ymin == ymax {
             if self.y_scale == Scale::Log10 {
                 let base = ymin.max(1e-6);
                 ymin = base * 0.5;
                 ymax = base * 2.0;
             } else {
-                ymax = ymin + 1.0;
+                ymin -= 0.5;
+                ymax += 0.5;
             }
         }
 
@@ -2848,8 +2866,14 @@ fn pad_range(lo: f64, hi: f64, scale: Scale, margin: f64) -> (f64, f64) {
     match scale {
         Scale::Linear => {
             let span = hi - lo;
-            if span <= 1e-15 {
-                let delta = if lo.abs() > 1e-12 { lo.abs() * 0.1 } else { 1.0 };
+            if span.abs() <= lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE) * 1e-12 {
+                let delta = if lo.abs() > 0.0 {
+                    lo.abs() * 0.1
+                } else if hi.abs() > 0.0 {
+                    hi.abs() * 0.1
+                } else {
+                    1.0
+                };
                 (lo - delta, hi + delta)
             } else {
                 let pad = span * margin;

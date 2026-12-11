@@ -29,10 +29,14 @@ pub const SPEC_SCHEMA: &str = r##"{
     "ticks_x / ticks_y": "auto | none | pi | <count> | {\"step\": 0.5, \"minor\": 0.1, \"decimals\": 1} | {\"custom\": [[0, \"A\"]]}",
     "legend": "bool | best | upper_right | upper_left | lower_right | lower_left | center_right | center_left | outside_top | outside_bottom | outside_right | {\"pos\": \"best\", \"num_col\": 2, \"frame\": true, \"font_size\": 8.5, \"handle_len\": 18, \"title\": \"Legend\"}",
     "line / scatter": "accepts x & y arrays, or external {\"csv\": \"data.csv\", \"x_col\": \"0\", \"y_col\": \"1\"} via render_json_with_base / CLI; style: - | -- | : | -. | none",
+    "bar": "positions + values, or categories + values; colors: array of color names or hex strings; value_labels: none | edge | center",
     "bar value_labels": "none | edge | center",
     "hist style": "bar | stacked | step | stepfilled; bins: <count> | [edge0, edge1, ...]",
-    "contour": "rectilinear (xs, ys, zs) or triangulated (+ triangles: [[i0,i1,i2], ...]); colormap: viridis | cividis | inferno | rdbu | coolwarm | terrain | greys | blues; colorbar_pos: right | left | top | bottom",
-    "ray": "horizontal (default), slope, or (x1, y1)"
+    "hist labels": "multi-series histogram: series: [[...], [...]] with labels: [\"set A\", \"set B\"]",
+    "contour": "rectilinear (xs, ys, zs) or triangulated (+ triangles: [[i0,i1,i2], ...]); colormap: viridis | cividis | inferno | rdbu | coolwarm | terrain | greys | blues; num_levels: automatic level count; selected_color: used with selected_level; colors: array of color names or hex strings; colorbar_pos: right | left | top | bottom",
+    "slope_icon": "slope, x, y, above, length, length_px, text_h, text_v",
+    "ray": "horizontal (default), slope, or (x1, y1)",
+    "csv series": "{\"type\": \"line\", \"csv\": \"data.csv\", \"x_col\": \"eps\", \"y_col\": \"sig\"} is resolved by render_json_with_base / the CLI and rejected by render_json"
   },
   "width": 640,
   "height": 420,
@@ -93,12 +97,14 @@ pub const SPEC_SCHEMA: &str = r##"{
         {"type": "line", "x": [0.0, 1.0], "y": [0.2, 0.8], "color": "terracotta", "style": "--", "twinx": true},
         {"type": "scatter", "x": [0.2, 0.8], "y": [2.0, 8.0], "label": "samples", "color": "terracotta", "marker": "s"},
         {"type": "bar", "positions": [0.3, 0.7], "values": [2.0, 3.0], "errors": [0.3, 0.4], "width": 0.08, "horizontal": false, "value_labels": "edge", "color": "forest", "alpha": 0.7},
+        {"type": "bar", "categories": ["A", "B"], "values": [5.0, 12.0], "colors": ["steel_blue", "terracotta"], "value_labels": "center"},
         {"type": "hist", "values": [0.2, 0.4, 0.45, 0.6, 0.8], "bins": 4, "style": "step", "density": false, "color": "slate", "line_width": 1.0},
+        {"type": "hist", "series": [[0.1, 0.2, 0.3], [0.2, 0.3, 0.4]], "labels": ["set A", "set B"], "bins": 3, "style": "stacked"},
         {"type": "hline", "y": 5.0, "color": "gray_mid", "style": "--"},
         {"type": "vline", "x": 0.5, "color": "gray_mid", "style": ":"},
         {"type": "cross", "x": 0.5, "y": 5.0},
         {"type": "ray", "x0": 0.0, "y0": 1.0, "slope": 6.0, "color": "ochre", "style": "-."},
-        {"type": "slope_icon", "slope": 10.0, "x": 0.5, "y": 5.0, "above": false, "length_px": 24.0},
+        {"type": "slope_icon", "slope": 10.0, "x": 0.5, "y": 5.0, "above": false, "length_px": 24.0, "text_h": "run", "text_v": "rise"},
         {"type": "text", "x": 0.7, "y": 9.5, "text": "Peak", "font_size": 8.5, "color": "black", "rotation": 0.0, "boxed": true, "box_alpha": 0.85, "box_radius": 2.0},
         {"type": "circle", "cx": 0.5, "cy": 5.0, "r": 0.08, "color": "plum", "fill": "plum", "fill_alpha": 0.15},
         {"type": "rect", "x": 0.05, "y": 0.5, "width": 0.15, "height": 1.5, "color": "steel_blue", "style": "--"},
@@ -113,7 +119,7 @@ pub const SPEC_SCHEMA: &str = r##"{
       "xlabel": "$x$",
       "ylabel": "$y$",
       "series": [
-        {"type": "contour", "xs": [0.0, 1.0], "ys": [0.0, 1.0], "zs": [0.0, 1.0, 1.0, 2.0], "colormap": "coolwarm", "filled": true, "fill_alpha": 1.0, "lines": true, "line_color": "#222222", "line_style": "-", "line_width": 0.8, "line_alpha": 1.0, "inline_labels": false, "label_font_size": 7.5, "selected_level": 1.0, "colorbar": true, "colorbar_pos": "right", "colorbar_label": "$f$", "colorbar_decimals": 1, "colorbar_scientific": false, "show_mesh": false}
+        {"type": "contour", "xs": [0.0, 1.0], "ys": [0.0, 1.0], "zs": [0.0, 1.0, 1.0, 2.0], "colormap": "coolwarm", "filled": true, "fill_alpha": 1.0, "lines": true, "line_color": "#222222", "line_style": "-", "line_width": 0.8, "line_alpha": 1.0, "inline_labels": false, "label_font_size": 7.5, "selected_level": 1.0, "num_levels": 10, "selected_color": "#222222", "colors": ["#f3f3f3", "#c4513a", "#993322"], "colorbar": true, "colorbar_pos": "right", "colorbar_label": "$f$", "colorbar_decimals": 1, "colorbar_scientific": false, "show_mesh": false}
       ]
     }
   ]

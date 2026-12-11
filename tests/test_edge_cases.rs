@@ -2,11 +2,80 @@ mod common;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 use common::assert_deterministic;
 use figsvg::{
-    draw_mesh_2d, flow_arrow, flow_node, Canvas, Color, Figure, FlowStyle, LegendPos, Marker, MeshStyle, FOREST, FOREST_TINT, STEEL_BLUE, TERRACOTTA,
+    draw_mesh_2d, flow_arrow, flow_node, Axes, Canvas, Color, Figure, FlowStyle, LegendPos, Marker, MeshStyle, FOREST, FOREST_TINT, STEEL_BLUE,
+    TERRACOTTA,
 };
+
+/// Renders an axes panel and returns its resolved `(xlim, ylim)` captured from the overlay.
+fn capture_limits(build: impl FnOnce(&mut Axes)) -> ((f64, f64), (f64, f64)) {
+    let captured: Arc<Mutex<Option<((f64, f64), (f64, f64))>>> = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&captured);
+    let mut ax = Axes::new();
+    build(&mut ax);
+    ax.draw_overlay(move |_, map| {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some((map.xlim(), map.ylim()));
+        }
+    });
+    let svg = ax.finish(420.0, 300.0);
+    assert!(svg.starts_with("<svg "));
+    let limits = captured.lock().expect("limit capture lock").expect("overlay must run");
+    limits
+}
+
+#[test]
+fn tiny_and_constant_data_auto_range_tightly() {
+    // Tiny nonzero span: pad the actual span instead of falling back to [-1, 1].
+    let (_, (ymin, ymax)) = capture_limits(|ax| {
+        ax.plot(&[0.0, 1.0], &[0.0, 1e-16]);
+    });
+    assert!(ymax < 1e-15, "ymax {ymax} must stay tiny");
+    assert!(ymin > -1e-15, "ymin {ymin} must stay tiny");
+    assert!(ymin <= 0.0, "ymin {ymin} must not exceed the data minimum");
+    assert!(ymax >= 1e-16, "ymax {ymax} must cover the data maximum");
+
+    // Constant nonzero data: expand by ten percent on each side.
+    let (_, (ymin, ymax)) = capture_limits(|ax| {
+        ax.plot(&[0.0, 1.0, 2.0], &[5.0, 5.0, 5.0]);
+    });
+    assert!((ymin - 4.5).abs() <= 1e-12, "ymin {ymin}");
+    assert!((ymax - 5.5).abs() <= 1e-12, "ymax {ymax}");
+
+    // Constant zero: keep the unit fallback.
+    let (_, (ymin, ymax)) = capture_limits(|ax| {
+        ax.plot(&[0.0, 1.0, 2.0], &[0.0, 0.0, 0.0]);
+    });
+    assert!((ymin + 1.0).abs() <= 1e-12, "ymin {ymin}");
+    assert!((ymax - 1.0).abs() <= 1e-12, "ymax {ymax}");
+}
+
+#[test]
+fn impossible_explicit_limits_swap_or_expand() {
+    let ((xmin, xmax), _) = capture_limits(|ax| {
+        ax.plot(&[0.0, 1.0], &[0.0, 1.0]);
+        ax.xlim(5.0, 5.0);
+    });
+    assert!((xmin - 4.5).abs() <= 1e-12, "xmin {xmin}");
+    assert!((xmax - 5.5).abs() <= 1e-12, "xmax {xmax}");
+
+    let (_, (ymin, ymax)) = capture_limits(|ax| {
+        ax.plot(&[0.0, 1.0], &[0.0, 3.0]);
+        ax.ylim(2.0, 1.0);
+    });
+    assert!((ymin - 1.0).abs() <= 1e-12, "ymin {ymin}");
+    assert!((ymax - 2.0).abs() <= 1e-12, "ymax {ymax}");
+
+    let (_, (ymin, ymax)) = capture_limits(|ax| {
+        ax.plot(&[0.0, 1.0], &[1.0, 10.0]);
+        ax.log_y(true).ylim(0.0, 0.0);
+    });
+    assert!((ymin - 5e-7).abs() <= 5e-7 * 1e-9, "ymin {ymin}");
+    assert!((ymax - 2e-6).abs() <= 2e-6 * 1e-9, "ymax {ymax}");
+}
 
 #[test]
 fn test_degenerate_and_empty_inputs_never_panic_or_emit_nan() {

@@ -493,7 +493,8 @@ impl ContourPlot {
             let mut lv: Vec<f64> = self.levels.iter().copied().filter(|v| v.is_finite()).collect();
             lv.sort_by(|a, b| a.total_cmp(b));
             if let (Some(&lo), Some(&hi)) = (lv.first(), lv.last()) {
-                let tol = (hi - lo).abs().max(lo.abs()).max(hi.abs()) * 1e-12;
+                let span = (hi - lo).abs();
+                let tol = if span > 0.0 { span * 1e-12 } else { lo.abs().max(1.0) * 1e-12 };
                 lv.dedup_by(|a, b| (*a - *b).abs() <= tol);
             }
             return lv;
@@ -1156,7 +1157,7 @@ impl Vert {
 fn clip_triangle_band(tri: &[Vert; 3], lo: f64, hi: f64, is_top_band: bool) -> Option<Vec<Vert>> {
     let zmin = tri[0].z.min(tri[1].z).min(tri[2].z);
     let zmax = tri[0].z.max(tri[1].z).max(tri[2].z);
-    let flat_tol = (hi - lo).abs().max(zmin.abs()).max(zmax.abs()) * 1e-12;
+    let flat_tol = (hi - lo).abs() * 1e-12;
     if (zmax - zmin).abs() <= flat_tol {
         let in_band = (zmin >= lo && zmin < hi) || (is_top_band && zmin >= lo && zmin <= hi);
         return in_band.then(|| tri.to_vec());
@@ -1698,6 +1699,44 @@ mod tests {
         assert_eq!(format_levels(&[125.0], 0.0), vec!["125".to_string()]);
         assert_eq!(format_levels(&[-250.0], 0.0), vec!["−250".to_string()]);
         assert_eq!(format_levels(&[0.0], 0.0), vec!["0".to_string()]);
+    }
+
+    #[test]
+    fn large_offset_levels_and_bands_survive() {
+        let mut total_areas = [0.0_f64; 2];
+        for (idx, &offset) in [1e12, 1e6].iter().enumerate() {
+            // The half-level shift keeps every band nonempty while levels stay unit-spaced.
+            let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |x, y| offset + 0.5 + x + 2.0 * y);
+            let levels = [offset, offset + 1.0, offset + 2.0, offset + 3.0, offset + 4.0];
+
+            let mut cp = ContourPlot::from_grid(&xs, &ys, &zs);
+            cp.levels(&levels);
+            assert_eq!(cp.resolved_levels().len(), 5, "explicit levels collapsed at offset {offset}");
+
+            let mut axes = Axes::new();
+            axes.contour(&xs, &ys, &zs).levels(&levels).filled(true).lines(false).colorbar(false);
+            let svg = axes.finish(420.0, 340.0);
+
+            let mut filled_paths = 0;
+            let mut area_total = 0.0;
+            for tag in element_tags(&svg, "path") {
+                if attr_value(tag, "fill").is_none_or(|fill| fill == "none") {
+                    continue;
+                }
+                let Some(d) = attr_value(tag, "d") else {
+                    continue;
+                };
+                let (area, _bbox) = path_area_metrics(d);
+                filled_paths += 1;
+                area_total += area;
+            }
+            assert_eq!(filled_paths, 4, "expected four filled bands at offset {offset}");
+            assert!(area_total > 0.0, "bands have no area at offset {offset}");
+            total_areas[idx] = area_total;
+        }
+
+        let relative = (total_areas[0] - total_areas[1]).abs() / total_areas[1].abs();
+        assert!(relative <= 1e-6, "large-offset band area relative error {relative}");
     }
 
     #[test]

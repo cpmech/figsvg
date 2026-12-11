@@ -78,6 +78,42 @@ fn test_spec_renders_all_series_types_and_options() {
 }
 
 #[test]
+fn spec_schema_documents_all_option_keys() {
+    assert!(render_json(SPEC_SCHEMA).is_ok(), "the schema document must render");
+    for key in [
+        "num_levels",
+        "selected_color",
+        "text_h",
+        "text_v",
+        "categories",
+        "colors",
+        "labels",
+        "csv",
+        "x_col",
+        "y_col",
+    ] {
+        assert!(SPEC_SCHEMA.contains(key), "schema is missing `{key}`");
+    }
+}
+
+#[test]
+fn newly_documented_spec_keys_render() {
+    let spec = r##"{
+        "width": 420,
+        "height": 320,
+        "series": [
+            {"type": "bar", "categories": ["A", "B"], "values": [5.0, 12.0], "colors": ["steel_blue", "terracotta"], "value_labels": "center"},
+            {"type": "hist", "series": [[0.1, 0.2, 0.3], [0.2, 0.3, 0.4]], "labels": ["set A", "set B"], "bins": 3, "style": "stacked"},
+            {"type": "contour", "xs": [0.0, 1.0], "ys": [0.0, 1.0], "zs": [0.0, 1.0, 1.0, 2.0], "num_levels": 10, "selected_level": 1.0, "selected_color": "#222222", "colors": ["#f3f3f3", "#c4513a", "#993322"], "colorbar": false},
+            {"type": "slope_icon", "slope": 1.0, "x": 0.5, "y": 0.5, "text_h": "run", "text_v": "rise"}
+        ]
+    }"##;
+    let svg = render_json(spec).expect("newly documented keys must render");
+    assert!(svg.contains("run"), "slope horizontal text missing");
+    assert!(svg.contains("rise"), "slope vertical text missing");
+}
+
+#[test]
 fn test_spec_error_paths_and_csv_edge_cases() {
     // Malformed JSON and invalid top-level types.
     assert!(render_json("").is_err());
