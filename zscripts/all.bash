@@ -17,37 +17,6 @@ gate() {
     "$@" || fail "$name"
 }
 
-sheet_md5() {
-    local asset=$1
-    awk -v asset="$asset" '
-        index($0, asset) { capture = 1 }
-        capture && match($0, /[0-9a-f]{32}/) {
-            print substr($0, RSTART, RLENGTH)
-            exit
-        }
-    ' AGENTS.md
-}
-
-check_sheet() {
-    local example=$1
-    local asset=$2
-    if ! cargo run --quiet --example "$example"; then
-        return 1
-    fi
-    local expected actual
-    expected=$(sheet_md5 "$asset")
-    if [ -z "$expected" ]; then
-        printf 'all.bash: no md5 for %s in AGENTS.md\n' "$asset" >&2
-        return 1
-    fi
-    actual=$(md5sum "$asset" | awk '{print $1}')
-    if [ "$actual" != "$expected" ]; then
-        printf 'all.bash: %s md5 mismatch: expected %s, got %s\n' "$asset" "$expected" "$actual" >&2
-        return 1
-    fi
-    printf '%s md5: %s\n' "$asset" "$actual"
-}
-
 gate "cargo fmt --all -- --check" cargo fmt --all -- --check
 gate "cargo clippy --all-targets -- -D warnings" cargo clippy --all-targets -- -D warnings
 gate "cargo test" cargo test
@@ -59,8 +28,13 @@ else
     printf '==> skipping cargo check --target wasm32-unknown-unknown: target not installed\n'
 fi
 
+if cargo llvm-cov --version >/dev/null 2>&1; then
+    gate "cargo llvm-cov (min-lines 98)" cargo llvm-cov --workspace --ignore-filename-regex 'examples/' --fail-under-lines 98
+else
+    printf '==> skipping cargo llvm-cov: cargo-llvm-cov not installed\n'
+fi
+
 gate "zscripts/check-american-english.bash ." bash zscripts/check-american-english.bash .
-gate "style sheet md5" check_sheet style_sheet assets/style-sheet.svg
-gate "math sheet md5" check_sheet math_sheet assets/math-sheet.svg
+gate "reference sheets md5 & rsvg-convert" bash zscripts/check-sheets.bash
 
 printf 'all.bash: every gate passed\n'

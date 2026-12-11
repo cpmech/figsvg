@@ -1,5 +1,8 @@
 name: Ubuntu
-on: [pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 jobs:
   spelling:
     runs-on: ubuntu-latest
@@ -13,20 +16,37 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
+      - name: Format check
+        run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
+      - name: Docs
+        run: cargo doc --no-deps
+  sheets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install librsvg2-bin
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends librsvg2-bin
+      - name: Verify reference sheet MD5s and rsvg-convert rasterization
+        run: bash zscripts/check-sheets.bash --require-rsvg
+      - name: Verify composite rsvg-convert smoke and geometry invariants
+        run: cargo test --test test_edge_cases --test test_geometry_invariants
   coverage:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install librsvg2-bin
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends librsvg2-bin
       - name: Coverage
         uses: cpmech/rust-cov@v1
         with:
           args: --workspace
           ignore-filename-regex: 'examples/'
-          # Measured all-tests line coverage is 99.39%; floor 98.
+          # Floor 98% line coverage across all tests.
           min-lines: 98
           upload: true
   wasm:

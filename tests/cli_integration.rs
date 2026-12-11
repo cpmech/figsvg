@@ -189,5 +189,36 @@ fn cli_help_plot_flags_and_error_cases() {
     let svg = String::from_utf8(out.stdout).expect("utf8");
     assert!(svg.starts_with("<svg ") && svg.contains("Convergence") && svg.contains("#ffffff"));
 
+    // Auto-ylabel (single y) and auto-legend (multi y) without --ylabel / --legend.
+    let csv_multi = dir.join("multi.csv");
+    std::fs::write(&csv_multi, "t,a,b\n0,1,2\n1,3,4\n").expect("write multi csv");
+    let out_single = figsvg_bin()
+        .args(["plot", csv_multi.to_str().expect("p"), "--x", "t", "--y", "a"])
+        .output()
+        .expect("single y");
+    assert!(out_single.status.success());
+    let out_multi = figsvg_bin()
+        .args(["plot", csv_multi.to_str().expect("p"), "--x", "t", "--y", "a,b"])
+        .output()
+        .expect("multi y");
+    assert!(out_multi.status.success());
+
+    // Error paths in `render` and `plot`.
+    for bad_args in [
+        vec!["render", "-o"],
+        vec!["render", "a.json", "b.json"],
+        vec!["plot"],
+        vec!["plot", csv_path.to_str().expect("p"), "--unknown-flag"],
+        vec!["plot", csv_path.to_str().expect("p"), "--width", "abc"],
+        vec!["plot", csv_path.to_str().expect("p"), "--height", "abc"],
+        vec!["plot", csv_path.to_str().expect("p"), "--bg", "notacolor"],
+        vec!["plot", csv_path.to_str().expect("p"), "--legend", "badpos"],
+        vec!["plot", csv_path.to_str().expect("p"), "--x"],
+        vec!["plot", "/no/such/data.csv"],
+    ] {
+        let res = figsvg_bin().args(&bad_args).output().expect("run bad cli");
+        assert!(!res.status.success(), "expected failure for {:?}", bad_args);
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }
