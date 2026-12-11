@@ -163,13 +163,16 @@ impl BarPlot {
             } else {
                 format!("{clean:.d$}")
             }
-        } else if (clean - clean.round()).abs() < 1e-9 {
+        } else if clean.abs() < 1e15 && (clean - clean.round()).abs() < 1e-9 {
             let n = clean.round() as i64;
             if n < 0 {
                 format!("−{}", n.unsigned_abs())
             } else {
                 format!("{n}")
             }
+        } else if clean.abs() >= 1e15 {
+            let sign = if clean < 0.0 { "−" } else { "" };
+            format!("{sign}{:.2e}", clean.abs())
         } else {
             let mut s = format!("{:.2}", clean.abs());
             while s.ends_with('0') {

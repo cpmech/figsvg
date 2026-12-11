@@ -37,8 +37,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .marker(Marker::Square)
             .marker_hollow(true)
             .label("$P_2$ elements");
-        ax.slope_icon(2.0, 0.12, 0.7 * 0.12_f64.powi(2)).above(true).length(30.0).offset_px(8.0);
-        ax.slope_icon(3.0, 0.12, 0.35 * 0.12_f64.powi(3)).above(false).length(30.0).offset_px(8.0);
+        ax.slope_icon(2.0, 0.12, 0.7 * 0.12_f64.powi(2)).above(true).length(0.11).offset_px(8.0);
+        ax.slope_icon(3.0, 0.12, 0.35 * 0.12_f64.powi(3)).above(false).length(0.11).offset_px(8.0);
         ax.legend(LegendPos::LowerRight);
     }
 
@@ -194,6 +194,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    std::fs::create_dir_all("assets")?;
     fig.save(Path::new("assets/diagram-sheet.svg"))?;
     Ok(())
 }

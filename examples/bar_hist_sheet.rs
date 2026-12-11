@@ -127,6 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ax.legend(LegendPos::UpperLeft);
     }
 
+    std::fs::create_dir_all("assets")?;
     fig.save(Path::new("assets/bar-hist-sheet.svg"))?;
     Ok(())
 }

@@ -69,22 +69,14 @@ pub struct LegendEntry {
 /// Legend styling and layout configuration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Legend {
-    /// Placement inside or outside the axes box.
-    pub pos: LegendPos,
-    /// Number of columns (`0` chooses automatically: 1 inside/right, or multi-column for top/bottom).
-    pub num_col: usize,
-    /// Whether to draw the legend box border and backdrop.
-    pub frame: bool,
-    /// Font size of legend entries, in pixels.
-    pub font_size: f64,
-    /// Width of the swatch handle, in pixels.
-    pub handle_len: f64,
-    /// Optional legend title rendered at the top of the box.
-    pub title: Option<String>,
-    /// Backdrop fill when `frame` is `true`.
-    pub background: Fill,
-    /// Border stroke when `frame` is `true`.
-    pub border: Stroke,
+    pub(crate) pos: LegendPos,
+    pub(crate) num_col: usize,
+    pub(crate) frame: bool,
+    pub(crate) font_size: f64,
+    pub(crate) handle_len: f64,
+    pub(crate) title: Option<String>,
+    pub(crate) background: Fill,
+    pub(crate) border: Stroke,
 }
 
 impl Default for Legend {

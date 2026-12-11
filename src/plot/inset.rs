@@ -24,11 +24,18 @@ impl InsetSpec {
     pub fn new(u0: f64, v0: f64, width: f64, height: f64) -> Self {
         let mut axes = Axes::new();
         axes.plot_background(Some(Color::WHITE)).font_sizes(7.5, 8.5, 8.5).margins(0.0, 0.0);
+        let finite_clamp = |v: f64, lo: f64, hi: f64, fallback: f64| -> f64 {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                fallback
+            }
+        };
         Self {
-            u0: u0.clamp(0.0, 0.95),
-            v0: v0.clamp(0.0, 0.95),
-            width: width.clamp(0.05, 1.0),
-            height: height.clamp(0.05, 1.0),
+            u0: finite_clamp(u0, 0.0, 0.95, 0.55),
+            v0: finite_clamp(v0, 0.0, 0.95, 0.55),
+            width: finite_clamp(width, 0.05, 1.0, 0.35),
+            height: finite_clamp(height, 0.05, 1.0, 0.35),
             axes,
             show_indicator: true,
             indicator_stroke: Stroke::hairline().with_color(GRAY_MID).with_style(LineStyle::Dashed),

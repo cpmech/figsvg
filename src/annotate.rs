@@ -206,12 +206,22 @@ pub fn support_fixed(c: &mut Canvas, at: Pt, normal: Pt, width: f64) {
     }
 }
 
+/// Maximum number of hatch ticks drawn on a single fixed support (guards against overflow on huge widths).
+const MAX_HATCH_TICKS: usize = 4096;
+
 /// Returns the number of hatch ticks used for a fixed support of `width`.
 ///
 /// The count is `floor(width / spacing) + 1`, which includes both face ends when the
-/// width is an exact multiple of the spacing.
+/// width is an exact multiple of the spacing, capped at [`MAX_HATCH_TICKS`].
 fn hatch_count(width: f64) -> usize {
-    (width / HATCH_SPACING_PX + 1e-9).floor().max(0.0) as usize + 1
+    let raw = (width / HATCH_SPACING_PX + 1e-9).floor();
+    if !raw.is_finite() || raw <= 0.0 {
+        1
+    } else if raw >= (MAX_HATCH_TICKS - 1) as f64 {
+        MAX_HATCH_TICKS
+    } else {
+        raw as usize + 1
+    }
 }
 
 /// Draws a roller support of `radius` whose circle touches `at`.
@@ -303,12 +313,13 @@ fn unit_direction(vector: Pt) -> Option<Pt> {
     if !point_finite(vector) {
         return None;
     }
-    let length = norm(vector);
-    if length == 0.0 {
-        None
-    } else {
-        Some(scale(vector, 1.0 / length))
+    let max_c = vector[0].abs().max(vector[1].abs());
+    if max_c == 0.0 || !max_c.is_finite() {
+        return None;
     }
+    let scaled = [vector[0] / max_c, vector[1] / max_c];
+    let length = norm(scaled);
+    Some([scaled[0] / length, scaled[1] / length])
 }
 
 /// Returns `true` when both coordinates are finite.

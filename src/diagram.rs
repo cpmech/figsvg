@@ -98,6 +98,28 @@ impl MeshStyle {
         self.show_cell_ids = show;
         self
     }
+
+    /// Sets the node dot radius in pixels.
+    pub fn node_radius(mut self, radius_px: f64) -> Self {
+        if radius_px.is_finite() && radius_px > 0.0 {
+            self.node_radius = radius_px;
+        }
+        self
+    }
+
+    /// Sets the node dot fill color.
+    pub fn node_color(mut self, color: Color) -> Self {
+        self.node_color = color;
+        self
+    }
+
+    /// Sets the font size in pixels for node and cell ID labels.
+    pub fn id_font_size(mut self, size_px: f64) -> Self {
+        if size_px.is_finite() && size_px > 0.0 {
+            self.id_font_size = size_px;
+        }
+        self
+    }
 }
 
 /// Draws a 2D mesh (triangles, quads, or arbitrary polygons) directly in page coordinates.
@@ -119,6 +141,9 @@ pub fn draw_mesh_2d(canvas: &mut Canvas, nodes: &[Pt], cells: &[&[usize]], style
         for k in 0..cell.len() {
             let a = cell[k];
             let b = cell[(k + 1) % cell.len()];
+            if a == b {
+                continue;
+            }
             let key = if a < b { (a, b) } else { (b, a) };
             *edge_counts.entry(key).or_insert(0) += 1;
         }
@@ -165,7 +190,7 @@ pub fn draw_mesh_2d(canvas: &mut Canvas, nodes: &[Pt], cells: &[&[usize]], style
     // 4. Optional cell IDs at element centroids.
     if style.show_cell_ids {
         for (cid, cell) in cells.iter().enumerate() {
-            if cell.is_empty() || cell.iter().any(|&i| i >= n) {
+            if cell.len() < 3 || cell.iter().any(|&i| i >= n) {
                 continue;
             }
             let inv = 1.0 / cell.len() as f64;

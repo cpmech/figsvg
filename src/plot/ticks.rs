@@ -198,7 +198,7 @@ fn log_ticks(min: f64, max: f64, target: usize) -> TickSet {
     let mut e = e_min;
     while e <= e_max {
         let base = 10.0_f64.powi(e);
-        if e.rem_euclid(stride) == 0 && base >= min * (1.0 - 1e-9) && base <= max * (1.0 + 1e-9) {
+        if base.is_finite() && e.rem_euclid(stride) == 0 && base >= min * (1.0 - 1e-9) && base <= max * (1.0 + 1e-9) {
             let label = if use_powers {
                 if e == 0 {
                     "$10^0$".to_string()
@@ -210,10 +210,10 @@ fn log_ticks(min: f64, max: f64, target: usize) -> TickSet {
             };
             major.push(Tick { value: base, label });
         }
-        if stride == 1 {
+        if stride == 1 && base.is_finite() {
             for k in 2..=9 {
                 let mv = k as f64 * base;
-                if mv > min * (1.0 + 1e-9) && mv < max * (1.0 - 1e-9) {
+                if mv.is_finite() && mv > min * (1.0 + 1e-9) && mv < max * (1.0 - 1e-9) {
                     minor.push(mv);
                 }
             }
@@ -228,9 +228,13 @@ fn log_ticks(min: f64, max: f64, target: usize) -> TickSet {
         let mut exp = e_min;
         while exp <= e_max {
             let base = 10.0_f64.powi(exp);
+            if !base.is_finite() {
+                exp += 1;
+                continue;
+            }
             for k in 1..=9 {
                 let v = k as f64 * base;
-                if v < min * (1.0 - 1e-9) || v > max * (1.0 + 1e-9) {
+                if !v.is_finite() || v < min * (1.0 - 1e-9) || v > max * (1.0 + 1e-9) {
                     continue;
                 }
                 if k == 1 || k == 2 || k == 5 {
@@ -384,13 +388,17 @@ fn format_fixed(value: f64, decimals: usize) -> String {
 
 /// Formats `value` in inline math scientific notation (`$a \times 10^{e}$`).
 fn format_scientific(value: f64) -> String {
-    if value == 0.0 {
+    if value == 0.0 || !value.is_finite() {
         return "0".to_string();
     }
     let sign = if value < 0.0 { "−" } else { "" };
     let abs_v = value.abs();
-    let exp = abs_v.log10().floor() as i32;
-    let mantissa = abs_v / 10.0_f64.powi(exp);
+    let mut exp = abs_v.log10().floor() as i32;
+    let mut mantissa = abs_v / 10.0_f64.powi(exp);
+    if mantissa >= 9.995 {
+        mantissa /= 10.0;
+        exp += 1;
+    }
     let m_text = format_clean(mantissa, 2);
     if m_text == "1" {
         format!("{sign}$10^{{{exp}}}$")
@@ -588,5 +596,9 @@ mod tests {
         .is_empty());
         let neg_sci = generate_ticks(-2e6, 2e6, Scale::Linear, &TickSpec::Count(5), 260.0, false);
         assert!(neg_sci.major.iter().any(|t| t.label.contains('−')));
+
+        // Scientific mantissa rollover carries into the next power of ten cleanly.
+        assert_eq!(format_scientific(9.999e5), "$10^{6}$");
+        assert_eq!(format_scientific(-9.999e-5), "−$10^{-4}$");
     }
 }

@@ -20,7 +20,7 @@ gate() {
 gate "cargo fmt --all -- --check" cargo fmt --all -- --check
 gate "cargo clippy --all-targets -- -D warnings" cargo clippy --all-targets -- -D warnings
 gate "cargo test" cargo test
-gate "cargo doc --no-deps" cargo doc --no-deps
+gate "cargo doc --no-deps (RUSTDOCFLAGS=-D warnings)" env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
 if rustup target list --installed 2>/dev/null | grep -qx 'wasm32-unknown-unknown'; then
     gate "cargo check --target wasm32-unknown-unknown" cargo check --target wasm32-unknown-unknown

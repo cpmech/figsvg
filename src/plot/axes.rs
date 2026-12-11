@@ -753,6 +753,12 @@ impl Axes {
         &mut self.shapes[last]
     }
 
+    /// Adds a pre-built data-space [`DataShape`].
+    pub fn add_shape(&mut self, shape: DataShape) -> &mut Self {
+        self.shapes.push(shape);
+        self
+    }
+
     /// Registers a custom drawing callback invoked with the resolved [`DataMap`] after series are drawn.
     pub fn draw_overlay<F>(&mut self, draw: F) -> &mut Self
     where
@@ -1168,6 +1174,21 @@ impl Axes {
         self.contours.iter().find(|c| c.wants_colorbar())
     }
 
+    /// Returns all contour plots on this panel (for shared colorbar range unification).
+    pub(crate) fn contour_plots(&self) -> &[ContourPlot] {
+        &self.contours
+    }
+
+    /// Returns whether the caller set explicit x-axis limits.
+    pub(crate) fn has_explicit_xlim(&self) -> bool {
+        self.xmin.is_some() || self.xmax.is_some()
+    }
+
+    /// Returns whether the caller set explicit y-axis limits.
+    pub(crate) fn has_explicit_ylim(&self) -> bool {
+        self.ymin.is_some() || self.ymax.is_some()
+    }
+
     fn resolved_xtick_font(&self) -> f64 {
         self.tick_font_size_x.unwrap_or(self.tick_font_size)
     }
@@ -1185,12 +1206,24 @@ impl Axes {
     }
 
     /// Computes this panel's natural `(left, bottom)` margins for `Figure::align_labels`.
-    pub(crate) fn compute_natural_margins(&self, rect: Rect, opts: RenderOptions) -> (f64, f64) {
+    pub(crate) fn compute_natural_margins(&self, rect: Rect, opts: RenderOptions<'_>) -> (f64, f64) {
         if rect.width <= 1.0 || rect.height <= 1.0 {
             return (0.0, 0.0);
         }
         let entries = self.collect_legend_entries();
-        let (xmin, xmax, ymin, ymax) = self.resolve_bounds();
+        let (mut xmin, mut xmax, mut ymin, mut ymax) = self.resolve_bounds();
+        if let Some((sx0, sx1)) = opts.shared_xlim {
+            if !self.has_explicit_xlim() && sx0.is_finite() && sx1.is_finite() && sx1 > sx0 {
+                xmin = sx0;
+                xmax = sx1;
+            }
+        }
+        if let Some((sy0, sy1)) = opts.shared_ylim {
+            if !self.has_explicit_ylim() && sy0.is_finite() && sy1.is_finite() && sy1 > sy0 {
+                ymin = sy0;
+                ymax = sy1;
+            }
+        }
         let (eff_ticks_x, eff_ticks_y) = self.effective_tick_specs();
         let prelim_w = (rect.width - 56.0).max(40.0);
         let prelim_h = (rect.height - 46.0).max(40.0);
@@ -1220,12 +1253,24 @@ impl Axes {
     }
 
     /// Renders this `Axes` inside `rect` on `canvas` with layout overrides from [`Figure`](crate::Figure).
-    pub(crate) fn render_to_with_options(&self, canvas: &mut Canvas, rect: Rect, opts: RenderOptions) {
+    pub(crate) fn render_to_with_options(&self, canvas: &mut Canvas, rect: Rect, opts: RenderOptions<'_>) {
         if rect.width <= 1.0 || rect.height <= 1.0 {
             return;
         }
         let entries = self.collect_legend_entries();
-        let (xmin, xmax, ymin, ymax) = self.resolve_bounds();
+        let (mut xmin, mut xmax, mut ymin, mut ymax) = self.resolve_bounds();
+        if let Some((sx0, sx1)) = opts.shared_xlim {
+            if !self.has_explicit_xlim() && sx0.is_finite() && sx1.is_finite() && sx1 > sx0 {
+                xmin = sx0;
+                xmax = sx1;
+            }
+        }
+        if let Some((sy0, sy1)) = opts.shared_ylim {
+            if !self.has_explicit_ylim() && sy0.is_finite() && sy1.is_finite() && sy1 > sy0 {
+                ymin = sy0;
+                ymax = sy1;
+            }
+        }
         let (eff_ticks_x, eff_ticks_y) = self.effective_tick_specs();
         let hide_x = self.hide_axes || self.hide_xticks || opts.suppress_x;
         let hide_y = self.hide_axes || self.hide_yticks || opts.suppress_y;
@@ -1330,7 +1375,7 @@ impl Axes {
         let mut occupied_points: Vec<Pt> = Vec::new();
         canvas.group(None, Some(clip), |c| {
             for contour in &self.contours {
-                contour.render_field(c, &map);
+                contour.render_field(c, &map, opts.shared_contour_levels);
             }
             if self.show_grid && !self.hide_axes && has_filled_contour {
                 self.draw_grid(c, &map, &xticks, &yticks);
@@ -1398,7 +1443,7 @@ impl Axes {
                     ColorbarPos::Bottom => margins.xtick_space + margins.xlabel_space,
                     ColorbarPos::Top => 0.0,
                 };
-                contour.render_colorbar_at(canvas, plot_rect, contour.colorbar_pos, offset);
+                contour.render_colorbar_at(canvas, plot_rect, contour.colorbar_pos, offset, None);
             }
         }
 
@@ -1426,19 +1471,25 @@ impl Axes {
         let entries = self.collect_legend_entries();
         let (xmin, xmax, ymin, ymax) = self.resolve_bounds();
         let prelim_w = (rect.width - 56.0).max(40.0);
-        let prelim_h = (rect.height - 44.0).max(30.0);
+        let prelim_h = (rect.height - 46.0).max(40.0);
         let (eff_ticks_x, eff_ticks_y) = self.effective_tick_specs();
-        let prelim_xt = if self.hide_axes {
+        let prelim_xt = if self.hide_axes || self.hide_xticks {
             TickSet::default()
         } else {
             generate_ticks(xmin, xmax, self.x_scale, &eff_ticks_x, prelim_w, false)
         };
-        let prelim_yt = if self.hide_axes {
+        let prelim_yt = if self.hide_axes || self.hide_yticks {
             TickSet::default()
         } else {
             generate_ticks(ymin, ymax, self.y_scale, &eff_ticks_y, prelim_h, true)
         };
-        let margins = self.compute_margins(&prelim_xt, &prelim_yt, &TickSet::default(), &entries, rect, RenderOptions::default());
+        let prelim_yt2 = if self.hide_axes || !self.has_twinx() {
+            TickSet::default()
+        } else {
+            let (y2_min, y2_max) = self.resolve_twinx_y_bounds();
+            generate_ticks(y2_min, y2_max, self.y_scale_twinx, &self.ticks_y_twinx, prelim_h, true)
+        };
+        let margins = self.compute_margins(&prelim_xt, &prelim_yt, &prelim_yt2, &entries, rect, RenderOptions::default());
         let mut plot_rect = rect.inset(margins.left, margins.top, margins.right, margins.bottom);
         if plot_rect.width <= 4.0 || plot_rect.height <= 4.0 {
             return None;
@@ -1646,28 +1697,49 @@ impl Axes {
                 let b = bar.base_at(i);
                 let top = b + v;
                 let err = bar.error_at(i).unwrap_or(0.0);
-                let val_lo = b.min(top - err).min(0.0);
-                let val_hi = b.max(top + err).max(0.0);
-                let extra_tip = if bar.value_labels == BarLabelPos::Edge {
-                    (val_hi - val_lo).abs() * 0.08
-                } else {
-                    0.0
-                };
                 if bar.horizontal {
-                    x_lo = x_lo.min(val_lo);
-                    x_hi = x_hi.max(val_hi + extra_tip);
                     y_lo = y_lo.min(p - half);
                     y_hi = y_hi.max(p + half);
-                    if val_lo >= 0.0 {
-                        pin_x_zero = true;
+                    if self.x_scale == Scale::Log10 {
+                        if top > 0.0 {
+                            x_lo = x_lo.min((top - err).max(top * 0.5));
+                            x_hi = x_hi.max(top + err);
+                        }
+                    } else {
+                        let val_lo = b.min(top - err).min(0.0);
+                        let val_hi = b.max(top + err).max(0.0);
+                        let extra_tip = if bar.value_labels == BarLabelPos::Edge {
+                            (val_hi - val_lo).abs() * 0.08
+                        } else {
+                            0.0
+                        };
+                        x_lo = x_lo.min(val_lo);
+                        x_hi = x_hi.max(val_hi + extra_tip);
+                        if val_lo >= 0.0 {
+                            pin_x_zero = true;
+                        }
                     }
                 } else {
                     x_lo = x_lo.min(p - half);
                     x_hi = x_hi.max(p + half);
-                    y_lo = y_lo.min(val_lo);
-                    y_hi = y_hi.max(val_hi + extra_tip);
-                    if val_lo >= 0.0 {
-                        pin_y_zero = true;
+                    if self.y_scale == Scale::Log10 {
+                        if top > 0.0 {
+                            y_lo = y_lo.min((top - err).max(top * 0.5));
+                            y_hi = y_hi.max(top + err);
+                        }
+                    } else {
+                        let val_lo = b.min(top - err).min(0.0);
+                        let val_hi = b.max(top + err).max(0.0);
+                        let extra_tip = if bar.value_labels == BarLabelPos::Edge {
+                            (val_hi - val_lo).abs() * 0.08
+                        } else {
+                            0.0
+                        };
+                        y_lo = y_lo.min(val_lo);
+                        y_hi = y_hi.max(val_hi + extra_tip);
+                        if val_lo >= 0.0 {
+                            pin_y_zero = true;
+                        }
                     }
                 }
             }
@@ -1677,8 +1749,10 @@ impl Axes {
             if comp.edges.len() >= 2 {
                 x_lo = x_lo.min(comp.edges[0]);
                 x_hi = x_hi.max(comp.edges[comp.edges.len() - 1]);
-                y_lo = y_lo.min(0.0);
-                pin_y_zero = true;
+                if self.y_scale == Scale::Linear {
+                    y_lo = y_lo.min(0.0);
+                    pin_y_zero = true;
+                }
                 let n_bins = comp.edges.len() - 1;
                 for b in 0..n_bins {
                     let h_bin = if hist.style == HistStyle::BarStacked {
@@ -1686,7 +1760,14 @@ impl Axes {
                     } else {
                         comp.heights.iter().map(|s| s[b]).fold(0.0_f64, f64::max)
                     };
-                    y_hi = y_hi.max(h_bin);
+                    if self.y_scale == Scale::Log10 {
+                        if h_bin > 0.0 {
+                            y_lo = y_lo.min(h_bin * 0.5);
+                            y_hi = y_hi.max(h_bin);
+                        }
+                    } else {
+                        y_hi = y_hi.max(h_bin);
+                    }
                 }
             }
         }
@@ -1775,7 +1856,7 @@ impl Axes {
         yticks_twinx: &TickSet,
         entries: &[LegendEntry],
         rect: Rect,
-        opts: RenderOptions,
+        opts: RenderOptions<'_>,
     ) -> Margins {
         let outer = 4.5;
         let tick_gap = if self.inward_ticks { 3.5 } else { MAJOR_TICK_PX + 3.0 };
@@ -1815,6 +1896,7 @@ impl Axes {
                 xlabel_space: 0.0,
                 twinx_tick_space: 0.0,
                 twinx_space: 0.0,
+                top_colorbar_space: 0.0,
                 outside_top_y: rect.top() + outer + title_space,
                 outside_bottom_y: rect.bottom() - outer,
             };
@@ -1912,6 +1994,7 @@ impl Axes {
         let mut bottom = outer + xtick_space + xlabel_space;
 
         // Reserve space for contour colorbar according to its position.
+        let mut top_colorbar_space = 0.0;
         if !opts.suppress_colorbar {
             if let Some(contour) = self.contours.iter().find(|c| c.wants_colorbar()) {
                 let cb = contour.colorbar_margin_px();
@@ -1919,7 +2002,10 @@ impl Axes {
                     ColorbarPos::Right => right = right.max(outer + twinx_space + cb),
                     ColorbarPos::Left => left += cb,
                     ColorbarPos::Bottom => bottom += cb,
-                    ColorbarPos::Top => top += cb,
+                    ColorbarPos::Top => {
+                        top += cb;
+                        top_colorbar_space = cb;
+                    }
                 }
             }
         }
@@ -1979,6 +2065,7 @@ impl Axes {
             xlabel_space,
             twinx_tick_space,
             twinx_space,
+            top_colorbar_space,
             outside_top_y,
             outside_bottom_y,
         }
@@ -2052,8 +2139,13 @@ impl Axes {
                 let fill = Some(fill_color.fill_alpha(bar.alpha));
 
                 if bar.horizontal {
+                    let eff_base = if self.x_scale == Scale::Log10 && base <= 0.0 {
+                        map.xlim().0
+                    } else {
+                        base
+                    };
                     let (Some(x0), Some(x1), Some(y0), Some(y1)) =
-                        (map.x_to_px(base), map.x_to_px(tip), map.y_to_px(p - half), map.y_to_px(p + half))
+                        (map.x_to_px(eff_base), map.x_to_px(tip), map.y_to_px(p - half), map.y_to_px(p + half))
                     else {
                         continue;
                     };
@@ -2100,8 +2192,13 @@ impl Axes {
                         }
                     }
                 } else {
+                    let eff_base = if self.y_scale == Scale::Log10 && base <= 0.0 {
+                        map.ylim().0
+                    } else {
+                        base
+                    };
                     let (Some(x0), Some(x1), Some(y0), Some(y1)) =
-                        (map.x_to_px(p - half), map.x_to_px(p + half), map.y_to_px(base), map.y_to_px(tip))
+                        (map.x_to_px(p - half), map.x_to_px(p + half), map.y_to_px(eff_base), map.y_to_px(tip))
                     else {
                         continue;
                     };
@@ -2161,6 +2258,7 @@ impl Axes {
             let n_bins = comp.edges.len() - 1;
             let n_series = comp.heights.len();
 
+            let y_floor = if self.y_scale == Scale::Log10 { map.ylim().0 } else { 0.0 };
             match hist.style {
                 HistStyle::Bar => {
                     let sub_frac = 0.92 / n_series as f64;
@@ -2178,7 +2276,7 @@ impl Axes {
                             let x_start = comp.edges[b] + bw * (pad_frac + s_idx as f64 * sub_frac);
                             let x_end = x_start + bw * sub_frac;
                             if let (Some(px0), Some(px1), Some(py0), Some(py1)) =
-                                (map.x_to_px(x_start), map.x_to_px(x_end), map.y_to_px(0.0), map.y_to_px(h))
+                                (map.x_to_px(x_start), map.x_to_px(x_end), map.y_to_px(y_floor), map.y_to_px(h))
                             {
                                 canvas.rect(px0.min(px1), py0.min(py1), (px1 - px0).abs(), (py1 - py0).abs(), &stroke, fill);
                                 occupied.push([0.5 * (px0 + px1), py1]);
@@ -2198,12 +2296,13 @@ impl Axes {
                                 continue;
                             }
                             let base = cumulative[b];
+                            let eff_base = if self.y_scale == Scale::Log10 && base <= 0.0 { y_floor } else { base };
                             let top = base + h;
                             cumulative[b] = top;
                             if let (Some(px0), Some(px1), Some(py0), Some(py1)) = (
                                 map.x_to_px(comp.edges[b]),
                                 map.x_to_px(comp.edges[b + 1]),
-                                map.y_to_px(base),
+                                map.y_to_px(eff_base),
                                 map.y_to_px(top),
                             ) {
                                 canvas.rect(px0.min(px1), py0.min(py1), (px1 - px0).abs(), (py1 - py0).abs(), &stroke, fill);
@@ -2217,18 +2316,19 @@ impl Axes {
                         let color = hist.colors.get(s_idx).copied().unwrap_or(PALETTE[s_idx % PALETTE.len()]);
                         let stroke = hist.resolved_stroke(color);
                         let mut pts: Vec<Pt> = Vec::with_capacity(n_bins * 2 + 2);
-                        if let Some(p0) = map.to_px(comp.edges[0], 0.0) {
+                        if let Some(p0) = map.to_px(comp.edges[0], y_floor) {
                             pts.push(p0);
                         }
                         for b in 0..n_bins {
                             let h = comp.heights[s_idx][b];
-                            if let (Some(pl), Some(pr)) = (map.to_px(comp.edges[b], h), map.to_px(comp.edges[b + 1], h)) {
+                            let eff_h = if self.y_scale == Scale::Log10 && h <= 0.0 { y_floor } else { h };
+                            if let (Some(pl), Some(pr)) = (map.to_px(comp.edges[b], eff_h), map.to_px(comp.edges[b + 1], eff_h)) {
                                 pts.push(pl);
                                 pts.push(pr);
                                 occupied.push([0.5 * (pl[0] + pr[0]), pl[1]]);
                             }
                         }
-                        if let Some(pe) = map.to_px(comp.edges[n_bins], 0.0) {
+                        if let Some(pe) = map.to_px(comp.edges[n_bins], y_floor) {
                             pts.push(pe);
                         }
                         if pts.len() >= 3 {
@@ -2517,7 +2617,7 @@ impl Axes {
         }
     }
 
-    fn draw_labels(&self, canvas: &mut Canvas, map: &DataMap, margins: &Margins, opts: RenderOptions, has_twinx: bool) {
+    fn draw_labels(&self, canvas: &mut Canvas, map: &DataMap, margins: &Margins, opts: RenderOptions<'_>, has_twinx: bool) {
         let r = map.plot_rect;
         let xlabel_fs = self.resolved_xlabel_font();
         let ylabel_fs = self.resolved_ylabel_font();
@@ -2586,7 +2686,11 @@ impl Axes {
                 .legend
                 .as_ref()
                 .is_some_and(|l| l.pos == LegendPos::OutsideTop && !self.collect_legend_entries().is_empty());
-            let y = if has_top_legend { margins.outside_top_y - 5.0 } else { r.top() - 7.0 };
+            let y = if has_top_legend {
+                margins.outside_top_y - 5.0
+            } else {
+                r.top() - margins.top_colorbar_space - 7.0
+            };
             canvas.rich_text(
                 &self.title,
                 [r.center()[0], y],
@@ -2600,12 +2704,15 @@ impl Axes {
 
 /// Optional layout overrides supplied by [`Figure`](crate::Figure) during multi-panel composition.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct RenderOptions {
+pub(crate) struct RenderOptions<'a> {
     pub(crate) min_left_margin: f64,
     pub(crate) min_bottom_margin: f64,
     pub(crate) suppress_colorbar: bool,
     pub(crate) suppress_x: bool,
     pub(crate) suppress_y: bool,
+    pub(crate) shared_xlim: Option<(f64, f64)>,
+    pub(crate) shared_ylim: Option<(f64, f64)>,
+    pub(crate) shared_contour_levels: Option<&'a [f64]>,
 }
 
 struct Margins {
@@ -2621,6 +2728,7 @@ struct Margins {
     xlabel_space: f64,
     twinx_tick_space: f64,
     twinx_space: f64,
+    top_colorbar_space: f64,
     outside_top_y: f64,
     outside_bottom_y: f64,
 }
@@ -2933,5 +3041,11 @@ mod tests {
         assert!(ax.resolve_plot_rect(Rect::new(0.0, 0.0, 10.0, 10.0)).is_none());
         ax.hide_axes(true).equal_axes(true).xlim(0.0, 2.0).ylim(0.0, 1.0);
         assert!(ax.resolve_plot_rect(Rect::new(0.0, 0.0, 120.0, 100.0)).is_some());
+
+        let mut ax2 = Axes::new();
+        ax2.hide_xticks(true).hide_yticks(true).ylabel_twinx("R");
+        ax2.plot(&[0.0, 1.0], &[0.0, 1.0]);
+        let pr = ax2.resolve_plot_rect(Rect::new(0.0, 0.0, 300.0, 200.0)).expect("valid rect");
+        assert!(pr.width > 100.0 && pr.height > 100.0);
     }
 }

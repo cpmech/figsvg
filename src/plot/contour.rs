@@ -319,15 +319,31 @@ impl ContourPlot {
 
     /// Estimates the margin pixel size required for a colorbar placed at `pos`.
     pub(crate) fn colorbar_margin_for(&self, pos: ColorbarPos) -> f64 {
+        self.colorbar_margin_with_levels(pos, None)
+    }
+
+    /// Estimates the margin pixel size required for a colorbar placed at `pos` with optional shared levels.
+    pub(crate) fn colorbar_margin_with_levels(&self, pos: ColorbarPos, override_levels: Option<&[f64]>) -> f64 {
         if !self.wants_colorbar() {
             return 0.0;
         }
         match pos {
             ColorbarPos::Right | ColorbarPos::Left => {
-                let levels = self.resolved_levels();
+                let owned;
+                let levels = match override_levels {
+                    Some(l) => l,
+                    None => {
+                        owned = self.resolved_levels();
+                        &owned
+                    }
+                };
+                let span = match (levels.first(), levels.last()) {
+                    (Some(&a), Some(&b)) => (b - a).abs(),
+                    _ => 0.0,
+                };
                 let max_tick_w = levels
                     .iter()
-                    .map(|&v| estimate_rich_width(&self.format_cb_level(v), TICK_PX))
+                    .map(|&v| estimate_rich_width(&self.format_cb_level(v, span), TICK_PX))
                     .fold(18.0_f64, f64::max);
                 let label_w = if self.colorbar_label.is_empty() { 0.0 } else { LABEL_PX * 1.45 + 4.0 };
                 // gap (7) + bar (9.5) + tick (3.5) + gap (3) + ticks + label
@@ -351,40 +367,13 @@ impl ContourPlot {
         }
     }
 
-    /// Formats a colorbar tick value honoring `colorbar_scientific` and `colorbar_decimals`.
-    fn format_cb_level(&self, v: f64) -> String {
-        let clean = if v.abs() < 1e-12 { 0.0 } else { v };
-        if self.colorbar_scientific {
-            if clean == 0.0 {
-                return "0".to_string();
-            }
-            let neg = clean < 0.0;
-            let abs_v = clean.abs();
-            let exp = abs_v.log10().floor() as i32;
-            let mantissa = abs_v / 10.0_f64.powi(exp);
-            let dec = self.colorbar_decimals.unwrap_or(1);
-            let sign = if neg { "−" } else { "" };
-            return format!("${sign}{mantissa:.dec$}\\times 10^{{{exp}}}$");
-        }
-        if let Some(d) = self.colorbar_decimals {
-            if clean < 0.0 {
-                format!("−{:.d$}", clean.abs())
-            } else {
-                format!("{clean:.d$}")
-            }
-        } else {
-            format_level(v)
-        }
+    /// Returns whether explicit levels were specified by the user.
+    pub(crate) fn has_explicit_levels(&self) -> bool {
+        !self.levels.is_empty()
     }
 
-    /// Resolves sorted, strictly increasing contour levels.
-    pub(crate) fn resolved_levels(&self) -> Vec<f64> {
-        if !self.levels.is_empty() {
-            let mut lv: Vec<f64> = self.levels.iter().copied().filter(|v| v.is_finite()).collect();
-            lv.sort_by(|a, b| a.total_cmp(b));
-            lv.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-            return lv;
-        }
+    /// Returns the finite `(z_min, z_max)` scalar bounds of this contour field.
+    pub(crate) fn z_bounds(&self) -> Option<(f64, f64)> {
         let zs = match &self.source {
             ContourSource::Grid { zs, .. } | ContourSource::Tri { zs, .. } => zs,
         };
@@ -396,7 +385,80 @@ impl ContourPlot {
                 zhi = zhi.max(z);
             }
         }
-        if !zlo.is_finite() || !zhi.is_finite() || (zhi - zlo).abs() < 1e-15 {
+        if zlo.is_finite() && zhi.is_finite() {
+            Some((zlo, zhi))
+        } else {
+            None
+        }
+    }
+
+    /// Formats a colorbar tick value honoring `colorbar_scientific` and `colorbar_decimals`.
+    fn format_cb_level(&self, v: f64, span: f64) -> String {
+        let zero_tol = if span > 0.0 && span.is_finite() { span * 1e-9 } else { 0.0 };
+        let clean = if v.abs() <= zero_tol { 0.0 } else { v };
+        if self.colorbar_scientific {
+            if clean == 0.0 {
+                return "0".to_string();
+            }
+            let neg = clean < 0.0;
+            let abs_v = clean.abs();
+            let mut exp = abs_v.log10().floor() as i32;
+            let mut mantissa = abs_v / 10.0_f64.powi(exp);
+            let dec = self.colorbar_decimals.unwrap_or(1);
+            let step = 10.0_f64.powi(-(dec as i32));
+            if mantissa >= 10.0 - 0.5 * step {
+                mantissa /= 10.0;
+                exp += 1;
+            }
+            let sign = if neg { "−" } else { "" };
+            return format!("${sign}{mantissa:.dec$}\\times 10^{{{exp}}}$");
+        }
+        if let Some(d) = self.colorbar_decimals {
+            if clean < 0.0 {
+                format!("−{:.d$}", clean.abs())
+            } else {
+                format!("{clean:.d$}")
+            }
+        } else {
+            format_level(clean)
+        }
+    }
+
+    /// Computes shared contour levels across multiple contour panels (for [`Figure::shared_colorbar`](crate::Figure::shared_colorbar)).
+    pub(crate) fn unified_levels(primary: &Self, all: &[&Self]) -> Vec<f64> {
+        if primary.has_explicit_levels() {
+            return primary.resolved_levels();
+        }
+        let mut zlo = f64::INFINITY;
+        let mut zhi = f64::NEG_INFINITY;
+        for c in all {
+            if let Some((a, b)) = c.z_bounds() {
+                zlo = zlo.min(a);
+                zhi = zhi.max(b);
+            }
+        }
+        if !zlo.is_finite() || !zhi.is_finite() || zhi <= zlo {
+            return primary.resolved_levels();
+        }
+        nice_levels(zlo, zhi, primary.num_levels)
+    }
+
+    /// Resolves sorted, strictly increasing contour levels.
+    pub(crate) fn resolved_levels(&self) -> Vec<f64> {
+        if !self.levels.is_empty() {
+            let mut lv: Vec<f64> = self.levels.iter().copied().filter(|v| v.is_finite()).collect();
+            lv.sort_by(|a, b| a.total_cmp(b));
+            if let (Some(&lo), Some(&hi)) = (lv.first(), lv.last()) {
+                let tol = (hi - lo).abs().max(lo.abs()).max(hi.abs()) * 1e-12;
+                lv.dedup_by(|a, b| (*a - *b).abs() <= tol);
+            }
+            return lv;
+        }
+        let Some((zlo, zhi)) = self.z_bounds() else {
+            return Vec::new();
+        };
+        let scale = zlo.abs().max(zhi.abs());
+        if (zhi - zlo).abs() <= scale * 1e-12 || zhi <= zlo {
             return Vec::new();
         }
         nice_levels(zlo, zhi, self.num_levels)
@@ -408,10 +470,16 @@ impl ContourPlot {
             ContourSource::Grid { xs, ys, zs } => {
                 let nx = xs.len();
                 let ny = ys.len();
-                if nx < 2 || ny < 2 || zs.len() < nx * ny {
+                let Some(n_pts) = nx.checked_mul(ny) else {
+                    return Vec::new();
+                };
+                if nx < 2 || ny < 2 || zs.len() < n_pts {
                     return Vec::new();
                 }
-                let mut tris = Vec::with_capacity((nx - 1) * (ny - 1) * 4);
+                let Some(n_tris) = (nx - 1).checked_mul(ny - 1).and_then(|c| c.checked_mul(4)) else {
+                    return Vec::new();
+                };
+                let mut tris = Vec::with_capacity(n_tris);
                 for iy in 0..(ny - 1) {
                     let y0 = ys[iy];
                     let y1 = ys[iy + 1];
@@ -474,18 +542,22 @@ impl ContourPlot {
     }
 
     /// Renders filled bands, mesh wireframe, contour lines, selected level, and inline labels inside the clipped plot region.
-    pub(crate) fn render_field(&self, canvas: &mut Canvas, map: &DataMap) {
-        let levels = self.resolved_levels();
-        if levels.len() < 2 {
-            return;
-        }
+    pub(crate) fn render_field(&self, canvas: &mut Canvas, map: &DataMap, override_levels: Option<&[f64]>) {
+        let owned;
+        let levels = match override_levels {
+            Some(l) if !self.has_explicit_levels() => l,
+            _ => {
+                owned = self.resolved_levels();
+                &owned
+            }
+        };
         let tris = self.triangles();
         if tris.is_empty() {
             return;
         }
 
         // 1. Filled iso-bands (one compound `<path>` per band for compact, fast-rendering SVGs).
-        if self.filled {
+        if self.filled && levels.len() >= 2 {
             let n_bands = levels.len() - 1;
             for band in 0..n_bands {
                 let lo = levels[band];
@@ -542,7 +614,7 @@ impl ContourPlot {
         let mut label_anchors: Vec<(Pt, String)> = Vec::new();
         if self.lines {
             let tol = contour_chain_tol(map);
-            for &level in &levels {
+            for &level in levels {
                 if self.selected_level.is_some_and(|sel| (sel - level).abs() < 1e-12) {
                     continue;
                 }
@@ -614,14 +686,29 @@ impl ContourPlot {
     }
 
     /// Draws the colorbar adjacent to `anchor_rect` at `pos` with extra `offset_px` separation.
-    pub(crate) fn render_colorbar_at(&self, canvas: &mut Canvas, anchor_rect: Rect, pos: ColorbarPos, offset_px: f64) {
+    pub(crate) fn render_colorbar_at(
+        &self,
+        canvas: &mut Canvas,
+        anchor_rect: Rect,
+        pos: ColorbarPos,
+        offset_px: f64,
+        override_levels: Option<&[f64]>,
+    ) {
         if !self.wants_colorbar() {
             return;
         }
-        let levels = self.resolved_levels();
+        let owned;
+        let levels = match override_levels {
+            Some(l) => l,
+            None => {
+                owned = self.resolved_levels();
+                &owned
+            }
+        };
         if levels.len() < 2 {
             return;
         }
+        let span = (levels[levels.len() - 1] - levels[0]).abs();
         let n_bands = levels.len() - 1;
         let tick_stroke = Stroke::hairline().with_width(HAIRLINE_PX * 1.3);
 
@@ -668,7 +755,7 @@ impl ContourPlot {
                     let py = bar_y + bar_h * (1.0 - frac);
                     last_tick_py = Some(py);
                     canvas.line([bar_x + bar_w, py], [bar_x + bar_w + 3.5, py], &tick_stroke);
-                    let lbl = self.format_cb_level(lv);
+                    let lbl = self.format_cb_level(lv, span);
                     max_tick_w = max_tick_w.max(estimate_rich_width(&lbl, TICK_PX));
                     canvas.rich_text(
                         &lbl,
@@ -723,7 +810,7 @@ impl ContourPlot {
                     let frac = i as f64 / (levels.len() - 1) as f64;
                     let py = bar_y + bar_h * (1.0 - frac);
                     canvas.line([bar_x, py], [bar_x - 3.5, py], &tick_stroke);
-                    let lbl = self.format_cb_level(lv);
+                    let lbl = self.format_cb_level(lv, span);
                     max_tick_w = max_tick_w.max(estimate_rich_width(&lbl, TICK_PX));
                     canvas.rich_text(&lbl, [bar_x - 6.0, py + TICK_PX * 0.30], TICK_PX, Anchor::EndBaseline, Color::BLACK);
                 }
@@ -774,7 +861,7 @@ impl ContourPlot {
                     }
                     let frac = i as f64 / (levels.len() - 1) as f64;
                     let px = bar_x + bar_w * frac;
-                    let lbl = self.format_cb_level(lv);
+                    let lbl = self.format_cb_level(lv, span);
                     if is_bottom {
                         canvas.line([px, bar_y + bar_h], [px, bar_y + bar_h + 3.5], &tick_stroke);
                         canvas.rich_text(
@@ -826,7 +913,8 @@ impl Vert {
 fn clip_triangle_band(tri: &[Vert; 3], lo: f64, hi: f64, is_top_band: bool) -> Option<Vec<Vert>> {
     let zmin = tri[0].z.min(tri[1].z).min(tri[2].z);
     let zmax = tri[0].z.max(tri[1].z).max(tri[2].z);
-    if (zmax - zmin).abs() <= 1e-15 {
+    let flat_tol = (hi - lo).abs().max(zmin.abs()).max(zmax.abs()) * 1e-12;
+    if (zmax - zmin).abs() <= flat_tol {
         let in_band = (zmin >= lo && zmin < hi) || (is_top_band && zmin >= lo && zmin <= hi);
         return in_band.then(|| tri.to_vec());
     }
@@ -885,6 +973,14 @@ fn extract_isoline_chains(tris: &[[Vert; 3]], level: f64, tol: f64) -> Vec<Vec<P
     let mut pos: BTreeMap<(i64, i64), Pt> = BTreeMap::new();
     let mut adj: BTreeMap<(i64, i64), Vec<(i64, i64)>> = BTreeMap::new();
 
+    let mut z_scale = level.abs();
+    for tri in tris {
+        for v in tri {
+            z_scale = z_scale.max(v.z.abs());
+        }
+    }
+    let eps = if z_scale > 0.0 { z_scale * 1e-12 } else { 1e-30 };
+
     for tri in tris {
         let mut crossings = [[0.0; 2]; 2];
         let mut count = 0;
@@ -892,10 +988,10 @@ fn extract_isoline_chains(tris: &[[Vert; 3]], level: f64, tol: f64) -> Vec<Vec<P
             let mut da = a.z - level;
             let mut db = b.z - level;
             if da == 0.0 {
-                da = 1e-15;
+                da = eps;
             }
             if db == 0.0 {
-                db = 1e-15;
+                db = eps;
             }
             if (da > 0.0) != (db > 0.0) && count < 2 {
                 let t = (da / (da - db)).clamp(0.0, 1.0);
@@ -1104,7 +1200,7 @@ mod tests {
         assert!(no_cb.xy_bounds().is_none());
         assert_eq!(no_cb.colorbar_margin_px(), 0.0);
         let mut canvas = Canvas::new(120.0, 120.0);
-        no_cb.render_colorbar_at(&mut canvas, Rect::new(10.0, 10.0, 80.0, 80.0), ColorbarPos::Right, 0.0);
+        no_cb.render_colorbar_at(&mut canvas, Rect::new(10.0, 10.0, 80.0, 80.0), ColorbarPos::Right, 0.0, None);
 
         let v = Vert { x: 1.0, y: 2.0, z: 3.0 };
         assert_eq!(interp_vert(v, v, 0.0, 0.0).x, 1.0);

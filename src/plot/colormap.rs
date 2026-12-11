@@ -31,7 +31,7 @@ pub enum Colormap {
 
 impl Colormap {
     /// Parses a colormap name case-insensitively (`"viridis"`, `"cividis"`, `"inferno"`,
-    /// `"rdbu"`, `"bwr"`, `"coolwarm"`, `"terrain"`, `"greys"`, `"gray"`).
+    /// `"rdbu"`, `"bwr"`, `"coolwarm"`, `"terrain"`, `"greys"`, `"gray"`, `"blues"`).
     ///
     /// # Errors
     ///

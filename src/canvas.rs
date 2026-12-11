@@ -181,9 +181,9 @@ impl PathBuilder {
         self
     }
 
-    /// Draws a straight segment to `p` (`L x y`).
+    /// Draws a straight segment to `p` (`L x y`); ignored if no initial `move_to` was recorded.
     pub fn line_to(&mut self, p: Pt) -> &mut Self {
-        if all_finite(&[p[0], p[1]]) {
+        if !self.commands.is_empty() && all_finite(&[p[0], p[1]]) {
             self.commands.push(format!("L {} {}", fmt_number(p[0]), fmt_number(p[1])));
         }
         self
@@ -191,7 +191,7 @@ impl PathBuilder {
 
     /// Draws a quadratic Bezier curve with control point `ctrl` to `to` (`Q cx cy x y`).
     pub fn quad_to(&mut self, ctrl: Pt, to: Pt) -> &mut Self {
-        if all_finite(&[ctrl[0], ctrl[1], to[0], to[1]]) {
+        if !self.commands.is_empty() && all_finite(&[ctrl[0], ctrl[1], to[0], to[1]]) {
             self.commands.push(format!(
                 "Q {} {} {} {}",
                 fmt_number(ctrl[0]),
@@ -205,7 +205,7 @@ impl PathBuilder {
 
     /// Draws a cubic Bezier curve with control points `c1`, `c2` to `to` (`C c1x c1y c2x c2y x y`).
     pub fn cubic_to(&mut self, c1: Pt, c2: Pt, to: Pt) -> &mut Self {
-        if all_finite(&[c1[0], c1[1], c2[0], c2[1], to[0], to[1]]) {
+        if !self.commands.is_empty() && all_finite(&[c1[0], c1[1], c2[0], c2[1], to[0], to[1]]) {
             self.commands.push(format!(
                 "C {} {} {} {} {} {}",
                 fmt_number(c1[0]),
@@ -221,7 +221,7 @@ impl PathBuilder {
 
     /// Draws an elliptical arc to `to` (`A rx ry x_rot large_arc sweep x y`).
     pub fn arc_to(&mut self, rx: f64, ry: f64, x_rot_deg: f64, large_arc: bool, sweep: bool, to: Pt) -> &mut Self {
-        if all_finite(&[rx, ry, x_rot_deg, to[0], to[1]]) && rx >= 0.0 && ry >= 0.0 {
+        if !self.commands.is_empty() && all_finite(&[rx, ry, x_rot_deg, to[0], to[1]]) && rx >= 0.0 && ry >= 0.0 {
             self.commands.push(format!(
                 "A {} {} {} {} {} {} {}",
                 fmt_number(rx),
@@ -236,9 +236,11 @@ impl PathBuilder {
         self
     }
 
-    /// Closes the current subpath (`Z`).
+    /// Closes the current subpath (`Z`); ignored if no initial `move_to` was recorded.
     pub fn close(&mut self) -> &mut Self {
-        self.commands.push("Z".to_string());
+        if !self.commands.is_empty() {
+            self.commands.push("Z".to_string());
+        }
         self
     }
 
@@ -459,6 +461,10 @@ impl Canvas {
         let p0 = [c[0] + radius * a0.cos(), c[1] + radius * a0.sin()];
         let p1 = [c[0] + radius * a1.cos(), c[1] + radius * a1.sin()];
         let large_arc = span.abs() > 180.0;
+        if large_arc && fmt_number(p0[0]) == fmt_number(p1[0]) && fmt_number(p0[1]) == fmt_number(p1[1]) {
+            self.circle(c, radius, stroke, None);
+            return;
+        }
         let sweep = span > 0.0;
         let mut pb = PathBuilder::new();
         pb.move_to(p0).arc_to(radius, radius, 0.0, large_arc, sweep, p1);
@@ -564,7 +570,8 @@ impl Canvas {
     /// Draws text in Libertinus Serif with automatic inline `$...$` math typesetting.
     ///
     /// Escaped `\$` writes a literal dollar sign. Plain strings without `$` produce the exact
-    /// same `<text>` element as [`Canvas::text`].
+    /// same `<text>` element as [`Canvas::text`]. Empty strings, non-finite coordinates, or
+    /// non-positive `size_px` draw nothing.
     pub fn rich_text(&mut self, s: &str, at: Pt, size_px: f64, anchor: Anchor, color: Color) {
         if s.is_empty() || !all_finite(&[at[0], at[1], size_px]) || size_px <= 0.0 {
             return;
@@ -827,7 +834,7 @@ fn fill_attribute(fill: Option<Fill>) -> String {
     }
 }
 
-/// Escapes XML special characters for element text and attribute values.
+/// Escapes XML 1.0 special characters and strips XML-illegal control characters.
 pub(crate) fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -837,6 +844,8 @@ pub(crate) fn escape(value: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(ch),
+            c if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
             _ => out.push(ch),
         }
     }

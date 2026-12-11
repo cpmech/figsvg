@@ -3,10 +3,12 @@
 This is a clean-room, open-source, pure-Rust, SVG generator. **No code is ported from anywhere and 
 non-MIT code is not even looked at, ever**.
 
-`figsvg` is a pure-Rust SVG canvas for technical diagrams: primitives, a frozen style table, plain
-text labels, a small LaTeX-subset math typesetter and annotation helpers (arrowheads, dimensions,
-supports, leaders). It has no mesh, no HTML and no dependencies. Output is deterministic:
-the same input writes the same bytes.
+`figsvg` is a pure-Rust, zero-dependency SVG generator for publication plots and technical diagrams:
+drawing primitives, a frozen style table, plain text and LaTeX-subset math labels, annotation
+helpers (arrowheads, dimensions, supports, leaders), 2D scientific plotting (curves, bars,
+histograms, contours, multi-panel figures, legends, insets, slope icons), 2D mesh and flowchart
+diagrams, and a declarative JSON/CSV specification and CLI. It has no HTML and no dependencies.
+Output is deterministic: the same input writes the same bytes.
 
 ## Non-negotiables
 - **Independent.** this project is independent. Behavior is designed from public documentation.
@@ -45,7 +47,7 @@ the same input writes the same bytes.
   its md5 must stay `5c8a3d6528c0a0155f82f83ec0d190e8` unless the bar/histogram renderer or sheet
   changes on purpose, in which case update both the asset and this line.
 - Contour sheet: `cargo run --example contour_sheet` rewrites `assets/contour-sheet.svg`; its md5 must
-  stay `20e7f7a8825294803d174428c15d8758` unless the contour renderer or sheet changes on purpose, in
+  stay `cd837ee3cc7dfec45643012ade4669e3` unless the contour renderer or sheet changes on purpose, in
   which case update both the asset and this line.
 - Diagram sheet: `cargo run --example diagram_sheet` rewrites `assets/diagram-sheet.svg`; its md5 must
   stay `f32d7fa19766448f2e4601b57758b2ed` unless the diagram renderer or sheet changes on purpose, in
@@ -71,12 +73,17 @@ the same input writes the same bytes.
 
 ## Layout
 
-- `src/canvas.rs` — `Canvas`, primitives, groups, clip paths, text, `Label`, save.
-- `src/style.rs` — the frozen style table and the palette.
+- `src/lib.rs` — module wiring, crate-level lints (`forbid(unsafe_code)`, `warn(missing_docs)`), and public re-exports.
+- `src/canvas.rs` — `Canvas`, primitives, `PathBuilder`, markers, groups, clip paths, text, rich text, `Label`, save.
+- `src/style.rs` — the frozen style table, `Fill`, `LineStyle`, `Stroke`, `Marker`, and the publication palette.
 - `src/annotate.rs` — arrowheads, load arrows, dimensions, supports, symmetry lines, leaders.
-- `src/geom.rs` — geometry helpers; `src/lib.rs` — the public surface.
-- `src/math.rs` — the LaTeX-subset typesetter; `examples/math_sheet.rs` regenerates `assets/math-sheet.svg`.
-- `assets/style-sheet.{svg,png}` — visual reference; `examples/style_sheet.rs` regenerates it.
+- `src/geom.rs` — geometry helpers (`Pt`, `Rect`, vector math, `linspace`, `sample_grid`).
+- `src/math.rs` — the LaTeX-subset typesetter, inline `$...$` rich text, and glyph-width estimator; `examples/math_sheet.rs` regenerates `assets/math-sheet.svg`.
+- `src/plot/` — `Axes`, `Figure`, `LinePlot`, `FillBetween`, `RefLine`, `BarPlot`, `Histogram`, `Colormap`, `ContourPlot`, `DataShape`, `SlopeIcon`, `InsetSpec`, `Legend`, ticks.
+- `src/diagram.rs` — 2D FEM mesh rendering and publication flowcharts.
+- `src/spec.rs` — zero-dependency RFC 8259 JSON figure spec and RFC 4180 CSV parser.
+- `src/bin/figsvg.rs` — zero-dependency CLI binary (`render`, `plot`, `schema`).
+- `assets/*-sheet.svg` — visual reference sheets; `examples/*_sheet.rs` regenerate them.
 
 ## Release
 

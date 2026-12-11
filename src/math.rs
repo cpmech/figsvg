@@ -487,10 +487,14 @@ enum Node {
     Frac { numerator: Vec<Node>, denominator: Vec<Node> },
 }
 
+/// Maximum parser nesting depth to prevent call-stack overflow on adversarial inputs.
+const MAX_MATH_DEPTH: usize = 32;
+
 /// Parses an expression into an [`Expr`].
 struct Parser<'a> {
     input: &'a str,
     pos: usize,
+    depth: usize,
     stacked: Option<(Vec<Node>, Vec<Node>)>,
 }
 
@@ -499,6 +503,7 @@ impl<'a> Parser<'a> {
         Self {
             input,
             pos: 0,
+            depth: 0,
             stacked: None,
         }
     }
@@ -517,40 +522,48 @@ impl<'a> Parser<'a> {
 
     /// Parses until the end of the input or an unmatched closing brace.
     fn parse_sequence(&mut self, top_level: bool, mode: StyleMode) -> Result<Vec<Node>, StrError> {
-        let mut nodes = Vec::new();
-        while let Some(ch) = self.peek() {
-            if ch == '}' {
-                break;
-            }
-            self.bump();
-            match ch {
-                '\\' => self.parse_command(&mut nodes, top_level, mode)?,
-                '_' | '^' => {
-                    let superscript = ch == '^';
-                    let body = self.parse_script_argument(mode)?;
-                    if let Some(Node::Script { superscript: prev_sup, .. }) = nodes.last() {
-                        if *prev_sup != superscript {
-                            if let Some(Node::Script {
-                                superscript: prev_sup,
-                                body: prev_body,
-                            }) = nodes.pop()
-                            {
-                                let (sub, sup) = if prev_sup { (body, prev_body) } else { (prev_body, body) };
-                                nodes.push(Node::Scripts { sub, sup });
-                                continue;
+        if self.depth > MAX_MATH_DEPTH {
+            return Err("math nesting depth exceeded");
+        }
+        self.depth += 1;
+        let result = (|| {
+            let mut nodes = Vec::new();
+            while let Some(ch) = self.peek() {
+                if ch == '}' {
+                    break;
+                }
+                self.bump();
+                match ch {
+                    '\\' => self.parse_command(&mut nodes, top_level, mode)?,
+                    '_' | '^' => {
+                        let superscript = ch == '^';
+                        let body = self.parse_script_argument(mode)?;
+                        if let Some(Node::Script { superscript: prev_sup, .. }) = nodes.last() {
+                            if *prev_sup != superscript {
+                                if let Some(Node::Script {
+                                    superscript: prev_sup,
+                                    body: prev_body,
+                                }) = nodes.pop()
+                                {
+                                    let (sub, sup) = if prev_sup { (body, prev_body) } else { (prev_body, body) };
+                                    nodes.push(Node::Scripts { sub, sup });
+                                    continue;
+                                }
                             }
                         }
+                        nodes.push(Node::Script { superscript, body });
                     }
-                    nodes.push(Node::Script { superscript, body });
+                    '{' => {
+                        let group = self.parse_group(mode, false)?;
+                        nodes.extend(group);
+                    }
+                    other => push_run(&mut nodes, other, style_for(other, mode)),
                 }
-                '{' => {
-                    let group = self.parse_group(mode, false)?;
-                    nodes.extend(group);
-                }
-                other => push_run(&mut nodes, other, style_for(other, mode)),
             }
-        }
-        Ok(nodes)
+            Ok(nodes)
+        })();
+        self.depth -= 1;
+        result
     }
 
     /// Parses the body of a brace group whose opening brace has been consumed.
@@ -1173,9 +1186,13 @@ fn render_barred(nodes: &[Node], out: &mut String) -> Result<(), StrError> {
             Node::Accent { kind, body } => {
                 let mut combined = String::new();
                 for subnode in body {
-                    if let Node::Run(text, _) = subnode {
-                        combined.push_str(text);
+                    match subnode {
+                        Node::Run(text, _) => combined.push_str(text),
+                        _ => return Err("barred accent must be flat"),
                     }
+                }
+                if combined.chars().count() != 1 {
+                    return Err("barred accent requires a single symbol");
                 }
                 combined.push(kind.combining());
                 let style = if nodes_are_italic(body) {

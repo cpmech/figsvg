@@ -104,9 +104,9 @@ impl Histogram {
         self
     }
 
-    /// Sets the number of equal-width bins.
+    /// Sets the number of equal-width bins (clamped to `1..=10_000`).
     pub fn bins(&mut self, count: usize) -> &mut Self {
-        self.bins = BinSpec::Count(count.max(1));
+        self.bins = BinSpec::Count(count.clamp(1, 10_000));
         self
     }
 

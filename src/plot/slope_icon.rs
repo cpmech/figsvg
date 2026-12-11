@@ -13,6 +13,7 @@ pub struct SlopeIcon {
     pub(crate) y_center: f64,
     pub(crate) above: bool,
     pub(crate) length_frac: f64,
+    pub(crate) length_px: Option<f64>,
     pub(crate) offset_px: f64,
     pub(crate) stroke: Stroke,
     pub(crate) fill: Color,
@@ -31,6 +32,7 @@ impl SlopeIcon {
             y_center,
             above: false,
             length_frac: 0.11,
+            length_px: None,
             offset_px: 6.0,
             stroke: Stroke::hairline().with_color(Color::BLACK).with_width(0.8),
             fill: GRAY_TINT,
@@ -47,10 +49,19 @@ impl SlopeIcon {
         self
     }
 
-    /// Sets the horizontal leg length as a fraction of the plot box width (default `0.11`).
+    /// Sets the horizontal leg length as a fraction of the plot box width in `(0.02, 0.6)` (default `0.11`).
     pub fn length(&mut self, fraction: f64) -> &mut Self {
         if fraction.is_finite() && fraction > 0.02 && fraction < 0.6 {
             self.length_frac = fraction;
+            self.length_px = None;
+        }
+        self
+    }
+
+    /// Sets an explicit horizontal leg length in page pixels (clamped to `14.0..=120.0`).
+    pub fn length_px(&mut self, px: f64) -> &mut Self {
+        if px.is_finite() && px > 0.0 {
+            self.length_px = Some(px.clamp(14.0, 120.0));
         }
         self
     }
@@ -119,7 +130,10 @@ impl SlopeIcon {
         }
         let m_px = dpy / dpx;
 
-        let half_w = (map.plot_rect().width * self.length_frac * 0.5).clamp(7.0, 42.0);
+        let half_w = match self.length_px {
+            Some(px) => px * 0.5,
+            None => (map.plot_rect().width * self.length_frac * 0.5).clamp(7.0, 42.0),
+        };
         let half_h = (m_px * half_w).clamp(-map.plot_rect().height * 0.28, map.plot_rect().height * 0.28);
         let shift_y = if self.above { -self.offset_px } else { self.offset_px };
 
@@ -130,9 +144,10 @@ impl SlopeIcon {
         let p_left = [cx - half_w, cy - half_h];
         let p_right = [cx + half_w, cy + half_h];
 
-        // Choose the right-angle corner so the triangle sits on the requested side of the line.
-        // In SVG, +y is downward; `m_px < 0` corresponds to a positive mathematical slope rising to the right.
-        let corner_on_left = if self.slope >= 0.0 { self.above } else { !self.above };
+        // Choose the right-angle corner from the visual pixel slope `m_px` so `above`/`below`
+        // remains accurate even when either axis is inverted.
+        // In SVG, +y is downward; `m_px <= 0` means the curve rises from left to right.
+        let corner_on_left = if m_px <= 0.0 { self.above } else { !self.above };
         let corner = if corner_on_left {
             [p_left[0], p_right[1]]
         } else {
@@ -169,8 +184,10 @@ impl SlopeIcon {
 }
 
 fn format_slope(v: f64) -> String {
-    if (v - v.round()).abs() < 1e-9 {
+    if v.abs() < 1e15 && (v - v.round()).abs() < 1e-9 {
         format!("{}", v.round() as i64)
+    } else if v.abs() >= 1e15 {
+        format!("{v:.2e}")
     } else {
         let mut s = format!("{v:.2}");
         while s.ends_with('0') {

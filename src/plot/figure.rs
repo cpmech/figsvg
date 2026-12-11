@@ -6,8 +6,11 @@ use std::path::Path;
 use crate::canvas::{Anchor, Canvas};
 use crate::geom::Rect;
 use crate::plot::axes::{Axes, RenderOptions};
-use crate::plot::contour::ColorbarPos;
+use crate::plot::contour::{ColorbarPos, ContourPlot};
 use crate::style::{Color, PANEL_LETTER_PX};
+
+/// Maximum number of grid rows or columns allowed in a single [`Figure`].
+const MAX_GRID_DIM: usize = 32;
 
 struct PanelSlot {
     row_range: Range<usize>,
@@ -72,10 +75,10 @@ impl Figure {
         }
     }
 
-    /// Configures a uniform `rows × cols` subplot grid (clamped to at least 1×1).
+    /// Configures a uniform `rows × cols` subplot grid (clamped to `1..=32` in each direction).
     pub fn grid(&mut self, rows: usize, cols: usize) -> &mut Self {
-        self.rows = rows.max(1);
-        self.cols = cols.max(1);
+        self.rows = rows.clamp(1, MAX_GRID_DIM);
+        self.cols = cols.clamp(1, MAX_GRID_DIM);
         self
     }
 
@@ -93,8 +96,10 @@ impl Figure {
 
     /// Returns a mutable handle to the [`Axes`] at 0-based `(row, col)`, creating it if absent.
     ///
-    /// Automatically expands `rows` or `cols` if `(row, col)` exceeds the current grid size.
+    /// Automatically expands `rows` or `cols` up to 32 if `(row, col)` exceeds the current grid size.
     pub fn axes(&mut self, row: usize, col: usize) -> &mut Axes {
+        let row = row.min(MAX_GRID_DIM - 1);
+        let col = col.min(MAX_GRID_DIM - 1);
         if row + 1 > self.rows {
             self.rows = row + 1;
         }
@@ -129,10 +134,10 @@ impl Figure {
 
     /// Adds a panel spanning `row_range` and `col_range` (0-based half-open ranges, like `GridSpec`).
     pub fn axes_span(&mut self, row_range: Range<usize>, col_range: Range<usize>) -> &mut Axes {
-        let r0 = row_range.start;
-        let r1 = row_range.end.max(r0 + 1);
-        let c0 = col_range.start;
-        let c1 = col_range.end.max(c0 + 1);
+        let r0 = row_range.start.min(MAX_GRID_DIM - 1);
+        let r1 = row_range.end.clamp(r0 + 1, MAX_GRID_DIM);
+        let c0 = col_range.start.min(MAX_GRID_DIM - 1);
+        let c1 = col_range.end.clamp(c0 + 1, MAX_GRID_DIM);
         if r1 > self.rows {
             self.rows = r1;
         }
@@ -188,19 +193,22 @@ impl Figure {
         self
     }
 
-    /// Hides x-axis tick labels and x-labels on interior (non-bottom) rows in multi-row grids.
+    /// Shares x-axis limits across panels in each column and hides x-axis tick labels
+    /// and x-labels on interior (non-bottom) rows in multi-row grids.
     pub fn share_x(&mut self, share: bool) -> &mut Self {
         self.share_x = share;
         self
     }
 
-    /// Hides y-axis tick labels and y-labels on interior (non-leftmost) columns in multi-column grids.
+    /// Shares y-axis limits across panels in each row and hides y-axis tick labels
+    /// and y-labels on interior (non-leftmost) columns in multi-column grids.
     pub fn share_y(&mut self, share: bool) -> &mut Self {
         self.share_y = share;
         self
     }
 
-    /// Replaces per-panel contour colorbars with one shared figure-level colorbar placed at `pos`.
+    /// Replaces per-panel contour colorbars with one shared figure-level colorbar placed at `pos`
+    /// and unifies auto-computed contour levels across all panels.
     pub fn shared_colorbar(&mut self, pos: ColorbarPos) -> &mut Self {
         self.shared_colorbar = Some(pos);
         self
@@ -261,8 +269,13 @@ impl Figure {
         let shared_contour = self
             .shared_colorbar
             .and_then(|pos| self.panels.iter().find_map(|s| s.axes.primary_colorbar_contour()).map(|c| (pos, c)));
+        let shared_levels_vec: Option<Vec<f64>> = shared_contour.map(|(_, primary)| {
+            let all: Vec<&ContourPlot> = self.panels.iter().flat_map(|s| s.axes.contour_plots().iter()).collect();
+            ContourPlot::unified_levels(primary, &all)
+        });
+        let shared_levels = shared_levels_vec.as_deref();
         let (cb_left, cb_right, cb_top, cb_bottom) = if let Some((pos, contour)) = shared_contour {
-            let sz = contour.colorbar_margin_for(pos);
+            let sz = contour.colorbar_margin_with_levels(pos, shared_levels);
             match pos {
                 ColorbarPos::Right => (0.0, sz, 0.0, 0.0),
                 ColorbarPos::Left => (sz, 0.0, 0.0, 0.0),
@@ -280,8 +293,8 @@ impl Figure {
             (self.height_px - 2.0 * self.padding_px - title_band - cb_top - cb_bottom).max(1.0),
         );
 
-        let rows = self.rows.max(1);
-        let cols = self.cols.max(1);
+        let rows = self.rows.clamp(1, MAX_GRID_DIM);
+        let cols = self.cols.clamp(1, MAX_GRID_DIM);
         let avail_w = (grid_rect.width - self.h_gap_px * (cols - 1) as f64).max(1.0);
         let avail_h = (grid_rect.height - self.v_gap_px * (rows - 1) as f64).max(1.0);
         let col_w = compute_track_sizes(cols, &self.col_ratios, avail_w);
@@ -303,16 +316,51 @@ impl Figure {
 
         let suppress_cb = shared_contour.is_some();
 
+        // Compute per-column shared x-limits and per-row shared y-limits when requested.
+        let mut col_xlim: Vec<Option<(f64, f64)>> = vec![None; cols];
+        if self.share_x {
+            for slot in &self.panels {
+                let (_r0, _r1, c0, c1, _) = panel_rect_for(slot);
+                if c1 == c0 + 1 {
+                    let (x0, x1, _, _) = slot.axes.resolve_bounds();
+                    if x0.is_finite() && x1.is_finite() && x1 > x0 {
+                        col_xlim[c0] = Some(match col_xlim[c0] {
+                            Some((lo, hi)) => (lo.min(x0), hi.max(x1)),
+                            None => (x0, x1),
+                        });
+                    }
+                }
+            }
+        }
+        let mut row_ylim: Vec<Option<(f64, f64)>> = vec![None; rows];
+        if self.share_y {
+            for slot in &self.panels {
+                let (r0, r1, _c0, _c1, _) = panel_rect_for(slot);
+                if r1 == r0 + 1 {
+                    let (_, _, y0, y1) = slot.axes.resolve_bounds();
+                    if y0.is_finite() && y1.is_finite() && y1 > y0 {
+                        row_ylim[r0] = Some(match row_ylim[r0] {
+                            Some((lo, hi)) => (lo.min(y0), hi.max(y1)),
+                            None => (y0, y1),
+                        });
+                    }
+                }
+            }
+        }
+
         // Optional pass: synchronize column left margins and row bottom margins for aligned labels.
         let mut col_left = vec![0.0_f64; cols];
         let mut row_bottom = vec![0.0_f64; rows];
         if self.align_labels {
             for slot in &self.panels {
-                let (_r0, r1, c0, _c1, rect) = panel_rect_for(slot);
+                let (r0, r1, c0, c1, rect) = panel_rect_for(slot);
                 let opts = RenderOptions {
                     suppress_colorbar: suppress_cb,
                     suppress_x: self.share_x && r1 < rows,
                     suppress_y: self.share_y && c0 > 0,
+                    shared_xlim: if self.share_x && c1 == c0 + 1 { col_xlim[c0] } else { None },
+                    shared_ylim: if self.share_y && r1 == r0 + 1 { row_ylim[r0] } else { None },
+                    shared_contour_levels: shared_levels,
                     ..RenderOptions::default()
                 };
                 let (ml, mb) = slot.axes.compute_natural_margins(rect, opts);
@@ -322,13 +370,16 @@ impl Figure {
         }
 
         for (index, slot) in self.panels.iter().enumerate() {
-            let (_r0, r1, c0, _c1, panel_rect) = panel_rect_for(slot);
+            let (r0, r1, c0, c1, panel_rect) = panel_rect_for(slot);
             let opts = RenderOptions {
                 min_left_margin: if self.align_labels { col_left[c0] } else { 0.0 },
                 min_bottom_margin: if self.align_labels { row_bottom[r1 - 1] } else { 0.0 },
                 suppress_colorbar: suppress_cb,
                 suppress_x: self.share_x && r1 < rows,
                 suppress_y: self.share_y && c0 > 0,
+                shared_xlim: if self.share_x && c1 == c0 + 1 { col_xlim[c0] } else { None },
+                shared_ylim: if self.share_y && r1 == r0 + 1 { row_ylim[r0] } else { None },
+                shared_contour_levels: shared_levels,
             };
 
             slot.axes.render_to_with_options(canvas, panel_rect, opts);
@@ -366,7 +417,7 @@ impl Figure {
                     )
                 }
             };
-            contour.render_colorbar_at(canvas, anchor, pos, 0.0);
+            contour.render_colorbar_at(canvas, anchor, pos, 0.0, shared_levels);
         }
 
         for overlay in &self.overlays {

@@ -18,14 +18,33 @@ use crate::plot::series::RayEndpoint;
 use crate::plot::ticks::TickSpec;
 use crate::style::{Color, LineStyle, Marker};
 
-/// Concise JSON specification reference printed by `figsvg schema`.
+/// Complete JSON specification reference printed by `figsvg schema`.
+///
+/// Every field shown below is accepted by [`render_json`], and the schema document itself renders
+/// cleanly to SVG. Enum choices and optional file-backed keys are summarized in `"$options"`.
 pub const SPEC_SCHEMA: &str = r##"{
   "$schema": "figsvg-v2-spec",
+  "$options": {
+    "shared_colorbar": "right | left | top | bottom",
+    "ticks_x / ticks_y": "auto | none | pi | <count> | {\"step\": 0.5, \"minor\": 0.1, \"decimals\": 1} | {\"custom\": [[0, \"A\"]]}",
+    "legend": "bool | best | upper_right | upper_left | lower_right | lower_left | center_right | center_left | outside_top | outside_bottom | outside_right | {\"pos\": \"best\", \"num_col\": 2, \"frame\": true, \"font_size\": 8.5, \"handle_len\": 18, \"title\": \"Legend\"}",
+    "line / scatter": "accepts x & y arrays, or external {\"csv\": \"data.csv\", \"x_col\": \"0\", \"y_col\": \"1\"} via render_json_with_base / CLI; style: - | -- | : | -. | none",
+    "bar value_labels": "none | edge | center",
+    "hist style": "bar | stacked | step | stepfilled; bins: <count> | [edge0, edge1, ...]",
+    "contour": "rectilinear (xs, ys, zs) or triangulated (+ triangles: [[i0,i1,i2], ...]); colormap: viridis | cividis | inferno | rdbu | coolwarm | terrain | greys | blues; colorbar_pos: right | left | top | bottom",
+    "ray": "horizontal (default), slope, or (x1, y1)"
+  },
   "width": 640,
   "height": 420,
   "grid": [1, 2],
   "title": "Optional super-title with $LaTeX$",
+  "title_font_size": 12.0,
+  "title_x": 0.5,
   "panel_letters": true,
+  "align_labels": true,
+  "share_x": false,
+  "share_y": false,
+  "shared_colorbar": "right",
   "gaps": [14, 16],
   "padding": 10,
   "background": "#ffffff",
@@ -35,11 +54,21 @@ pub const SPEC_SCHEMA: &str = r##"{
       "col": 0,
       "row_span": 1,
       "col_span": 1,
-      "title": "Panel title",
+      "title": "Curves, bars, annotations & shapes",
       "xlabel": "Strain $\\varepsilon$",
       "ylabel": "Stress $\\sigma$ (kPa)",
+      "xlabel_color": "#000000",
+      "ylabel_color": "#000000",
+      "xlabel_pad": 0.0,
+      "ylabel_pad": 0.0,
+      "ylabel_twinx": "Secondary",
+      "ylabel_twinx_color": "terracotta",
+      "ylim_twinx": [0.0, 1.0],
+      "log_y_twinx": false,
+      "invert_y_twinx": false,
       "xlim": [0.0, 1.0],
-      "ylim": [0.0, 100.0],
+      "ylim": [0.0, 12.0],
+      "margins": [0.05, 0.05],
       "log_x": false,
       "log_y": false,
       "equal_axes": false,
@@ -47,34 +76,67 @@ pub const SPEC_SCHEMA: &str = r##"{
       "invert_y": false,
       "grid": true,
       "minor_grid": false,
-      "open_frame": true,
+      "open_frame": false,
       "hide_axes": false,
-      "ticks_x": "auto | none | pi | {\"step\": 0.5, \"minor\": 0.1, \"decimals\": 1} | {\"custom\": [[0, \"A\"]]}",
-      "legend": "best | upper_right | upper_left | lower_right | lower_left | outside_top | outside_bottom | outside_right | {\"pos\": \"best\", \"num_col\": 2, \"frame\": true, \"title\": \"Legend\"}",
+      "hide_xticks": false,
+      "hide_yticks": false,
+      "inward_ticks": false,
+      "plot_background": "#ffffff",
+      "ticks_x": {"step": 0.5, "minor": 0.25, "decimals": 1},
+      "ticks_y": "auto",
+      "ticks_x_rotation": 0.0,
+      "ticks_y_rotation": 0.0,
+      "legend": {"pos": "upper_left", "num_col": 1, "frame": true, "title": "Legend"},
       "series": [
-        {"type": "line", "x": [0, 1], "y": [0, 10], "label": "$y = 10x$", "color": "steel_blue", "style": "-", "width": 1.87, "marker": "o", "marker_every": 1, "marker_hollow": false},
-        {"type": "scatter", "x": [0.2, 0.8], "y": [2, 8], "label": "samples", "color": "terracotta", "marker": "s"},
-        {"type": "fill_between", "x": [0, 1], "y1": [1, 11], "y2": [0, 9], "color": "steel_blue", "alpha": 0.2, "label": "band"},
-        {"type": "bar", "categories": ["A", "B"], "values": [12, 18], "errors": [1.5, 2.0], "horizontal": false, "value_labels": "edge", "color": "forest"},
-        {"type": "hist", "values": [1, 2, 2, 3, 4], "bins": 5, "style": "bar | stacked | step | stepfilled", "density": false, "label": "dist"},
-        {"type": "contour", "xs": [0, 1], "ys": [0, 1], "zs": [0, 1, 1, 2], "colormap": "coolwarm", "filled": true, "lines": true, "selected_level": 1.0, "colorbar": true, "colorbar_label": "$f$"},
-        {"type": "hline", "y": 0.0, "color": "gray_mid", "style": "--"},
+        {"type": "fill_between", "x": [0.0, 1.0], "y1": [1.0, 11.0], "y2": [0.0, 9.0], "color": "steel_blue", "alpha": 0.2, "label": "band"},
+        {"type": "line", "x": [0.0, 0.5, 1.0], "y": [0.0, 5.0, 10.0], "label": "$y = 10x$", "color": "steel_blue", "style": "-", "width": 1.87, "alpha": 1.0, "marker": "o", "marker_size": 3.5, "marker_every": 1, "marker_hollow": false, "stop_clip": false, "twinx": false},
+        {"type": "line", "x": [0.0, 1.0], "y": [0.2, 0.8], "color": "terracotta", "style": "--", "twinx": true},
+        {"type": "scatter", "x": [0.2, 0.8], "y": [2.0, 8.0], "label": "samples", "color": "terracotta", "marker": "s"},
+        {"type": "bar", "positions": [0.3, 0.7], "values": [2.0, 3.0], "errors": [0.3, 0.4], "width": 0.08, "horizontal": false, "value_labels": "edge", "color": "forest", "alpha": 0.7},
+        {"type": "hist", "values": [0.2, 0.4, 0.45, 0.6, 0.8], "bins": 4, "style": "step", "density": false, "color": "slate", "line_width": 1.0},
+        {"type": "hline", "y": 5.0, "color": "gray_mid", "style": "--"},
         {"type": "vline", "x": 0.5, "color": "gray_mid", "style": ":"},
-        {"type": "cross", "x": 0.0, "y": 0.0},
-        {"type": "slope_icon", "slope": 2.0, "x": 0.5, "y": 5.0, "above": false}
+        {"type": "cross", "x": 0.5, "y": 5.0},
+        {"type": "ray", "x0": 0.0, "y0": 1.0, "slope": 6.0, "color": "ochre", "style": "-."},
+        {"type": "slope_icon", "slope": 10.0, "x": 0.5, "y": 5.0, "above": false, "length_px": 24.0},
+        {"type": "text", "x": 0.7, "y": 9.5, "text": "Peak", "font_size": 8.5, "color": "black", "rotation": 0.0, "boxed": true, "box_alpha": 0.85, "box_radius": 2.0},
+        {"type": "circle", "cx": 0.5, "cy": 5.0, "r": 0.08, "color": "plum", "fill": "plum", "fill_alpha": 0.15},
+        {"type": "rect", "x": 0.05, "y": 0.5, "width": 0.15, "height": 1.5, "color": "steel_blue", "style": "--"},
+        {"type": "grid_2d", "xlim": [0.75, 0.95], "ylim": [0.5, 2.5], "nx": 2, "ny": 2, "show_cell_ids": false, "show_node_ids": false, "color": "gray_mid"},
+        {"type": "inset", "u0": 0.58, "v0": 0.56, "width": 0.36, "height": 0.34, "indicator": false, "xlim": [0.0, 0.5], "ylim": [0.0, 5.0], "series": [{"type": "line", "x": [0.0, 0.5], "y": [0.0, 5.0], "color": "steel_blue"}]}
+      ]
+    },
+    {
+      "row": 0,
+      "col": 1,
+      "title": "Contour field",
+      "xlabel": "$x$",
+      "ylabel": "$y$",
+      "series": [
+        {"type": "contour", "xs": [0.0, 1.0], "ys": [0.0, 1.0], "zs": [0.0, 1.0, 1.0, 2.0], "colormap": "coolwarm", "filled": true, "fill_alpha": 1.0, "lines": true, "line_color": "#222222", "line_style": "-", "line_width": 0.8, "line_alpha": 1.0, "inline_labels": false, "label_font_size": 7.5, "selected_level": 1.0, "colorbar": true, "colorbar_pos": "right", "colorbar_label": "$f$", "colorbar_decimals": 1, "colorbar_scientific": false, "show_mesh": false}
       ]
     }
   ]
 }
 "##;
 
+#[derive(Clone, Copy)]
+enum CsvPolicy<'a> {
+    Deny,
+    Allow(Option<&'a Path>),
+}
+
 /// Renders a JSON figure specification into an SVG string in memory (WASM-safe; no filesystem I/O).
+///
+/// External `"csv"` file references are rejected by this function; call
+/// [`render_json_with_base`] when loading CSV data from disk is desired.
 ///
 /// # Errors
 ///
-/// Returns a descriptive error string if the JSON syntax or figure specification is invalid.
+/// Returns a descriptive error string if the JSON syntax or figure specification is invalid,
+/// or if a series references an external `"csv"` path.
 pub fn render_json(json_text: &str) -> Result<String, String> {
-    render_json_with_base(json_text, None)
+    render_json_inner(json_text, CsvPolicy::Deny)
 }
 
 /// Renders a JSON figure specification into an SVG string, resolving relative `csv` paths against `base_dir`.
@@ -83,6 +145,10 @@ pub fn render_json(json_text: &str) -> Result<String, String> {
 ///
 /// Returns a descriptive error string if the JSON syntax, CSV files, or figure fields are invalid.
 pub fn render_json_with_base(json_text: &str, base_dir: Option<&Path>) -> Result<String, String> {
+    render_json_inner(json_text, CsvPolicy::Allow(base_dir))
+}
+
+fn render_json_inner(json_text: &str, csv_policy: CsvPolicy<'_>) -> Result<String, String> {
     let root = JsonParser::new(json_text).parse()?;
     let obj = root.as_obj().ok_or_else(|| "top-level JSON value must be an object".to_string())?;
 
@@ -147,22 +213,22 @@ pub fn render_json_with_base(json_text: &str, base_dir: Option<&Path>) -> Result
             let rspan = obj_usize(p_obj, "row_span").unwrap_or(1).max(1);
             let cspan = obj_usize(p_obj, "col_span").unwrap_or(1).max(1);
             let ax = match (row, col) {
-                (Some(r), Some(c)) if rspan > 1 || cspan > 1 => fig.axes_span(r..(r + rspan), c..(c + cspan)),
+                (Some(r), Some(c)) if rspan > 1 || cspan > 1 => fig.axes_span(r..r.saturating_add(rspan), c..c.saturating_add(cspan)),
                 (Some(r), Some(c)) => fig.axes(r, c),
                 _ => fig.subplot(idx),
             };
-            apply_axes_spec(ax, p_obj, base_dir).map_err(|e| format!("panel {idx}: {e}"))?;
+            apply_axes_spec(ax, p_obj, csv_policy).map_err(|e| format!("panel {idx}: {e}"))?;
         }
     } else {
         // Single-panel shorthand: top-level object describes the single Axes directly.
         let ax = fig.axes(0, 0);
-        apply_axes_spec(ax, obj, base_dir)?;
+        apply_axes_spec(ax, obj, csv_policy)?;
     }
 
     Ok(fig.finish())
 }
 
-fn apply_axes_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir: Option<&Path>) -> Result<(), String> {
+fn apply_axes_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, csv_policy: CsvPolicy<'_>) -> Result<(), String> {
     if let Some(t) = obj_str(obj, "title") {
         ax.title(t);
     }
@@ -265,7 +331,7 @@ fn apply_axes_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir: O
     if let Some(series_arr) = obj.get("series").and_then(JsonValue::as_arr) {
         for (i, item) in series_arr.iter().enumerate() {
             let s_obj = item.as_obj().ok_or_else(|| format!("series[{i}] must be a JSON object"))?;
-            apply_series_spec(ax, s_obj, base_dir).map_err(|e| format!("series[{i}]: {e}"))?;
+            apply_series_spec(ax, s_obj, csv_policy).map_err(|e| format!("series[{i}]: {e}"))?;
         }
     }
 
@@ -275,11 +341,11 @@ fn apply_axes_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir: O
     Ok(())
 }
 
-fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir: Option<&Path>) -> Result<(), String> {
+fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, csv_policy: CsvPolicy<'_>) -> Result<(), String> {
     let kind = obj_str(obj, "type").unwrap_or("line");
     match kind {
         "line" | "scatter" => {
-            let (x, y) = resolve_xy(obj, base_dir)?;
+            let (x, y) = resolve_xy(obj, csv_policy)?;
             let lp = if kind == "scatter" { ax.scatter(&x, &y) } else { ax.plot(&x, &y) };
             if let Some(lbl) = obj_str(obj, "label") {
                 lp.label(lbl);
@@ -565,6 +631,9 @@ fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir:
             if let Some(len) = obj_f64(obj, "length") {
                 icon.length(len);
             }
+            if let Some(len_px) = obj_f64(obj, "length_px") {
+                icon.length_px(len_px);
+            }
             if let Some(th) = obj_str(obj, "text_h") {
                 icon.text_h(th);
             }
@@ -581,7 +650,7 @@ fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir:
             if let Some(ind) = obj_bool(obj, "indicator") {
                 inset.indicator(ind);
             }
-            apply_axes_spec(inset.axes_mut(), obj, base_dir)?;
+            apply_axes_spec(inset.axes_mut(), obj, csv_policy)?;
         }
         "text" => {
             let x = obj_f64(obj, "x").ok_or_else(|| "text requires `x`".to_string())?;
@@ -738,7 +807,10 @@ fn parse_tick_spec(val: &JsonValue) -> Result<TickSpec, String> {
             "pi" => Ok(TickSpec::MultipleOfPi { minor_subdivisions: Some(3) }),
             other => Err(format!("unknown tick spec `{other}`")),
         },
-        JsonValue::Num(n) => Ok(TickSpec::Count((*n).max(0.0) as usize)),
+        JsonValue::Num(n) => {
+            let count = if n.is_finite() && *n >= 0.0 { (*n).min(1000.0) as usize } else { 0 };
+            Ok(TickSpec::Count(count))
+        }
         JsonValue::Obj(m) => {
             if let Some(step) = obj_f64(m, "step") {
                 Ok(TickSpec::Step {
@@ -766,11 +838,17 @@ fn parse_tick_spec(val: &JsonValue) -> Result<TickSpec, String> {
     }
 }
 
-fn resolve_xy(obj: &BTreeMap<String, JsonValue>, base_dir: Option<&Path>) -> Result<(Vec<f64>, Vec<f64>), String> {
+fn resolve_xy(obj: &BTreeMap<String, JsonValue>, csv_policy: CsvPolicy<'_>) -> Result<(Vec<f64>, Vec<f64>), String> {
     if let (Some(x), Some(y)) = (obj_f64_vec(obj, "x"), obj_f64_vec(obj, "y")) {
         return Ok((x, y));
     }
     if let Some(csv_rel) = obj_str(obj, "csv") {
+        let base_dir = match csv_policy {
+            CsvPolicy::Deny => {
+                return Err("external `csv` paths are disabled in `render_json`; use `render_json_with_base`".to_string());
+            }
+            CsvPolicy::Allow(base) => base,
+        };
         let path = match base_dir {
             Some(base) if !Path::new(csv_rel).is_absolute() => base.join(csv_rel),
             _ => Path::new(csv_rel).to_path_buf(),
@@ -835,30 +913,25 @@ impl CsvTable {
 
 /// Parses comma-, semicolon-, or tab-separated numeric CSV text (auto-detecting an optional header row).
 ///
+/// Strips a leading UTF-8 BOM, supports RFC 4180 double-quoted fields (including escaped `""`
+/// quotes and embedded delimiters), and ignores blank lines and `#` comment lines.
+///
 /// # Errors
 ///
 /// Returns an error if the CSV contains no data rows.
 pub fn parse_csv(text: &str) -> Result<CsvTable, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
     if lines.is_empty() {
         return Err("CSV input is empty".to_string());
     }
-    let delim = if lines[0].contains(',') {
-        ','
-    } else if lines[0].contains(';') {
-        ';'
-    } else if lines[0].contains('\t') {
-        '\t'
-    } else {
-        ','
-    };
+    let delim = detect_csv_delim(lines[0]);
 
-    let first_cells: Vec<&str> = lines[0].split(delim).map(|s| s.trim().trim_matches('"')).collect();
-    let has_header = first_cells.iter().any(|c| c.parse::<f64>().is_err());
+    let first_cells = split_csv_line(lines[0], delim);
+    let has_header = first_cells.iter().any(|c| !c.is_empty() && !c.parse::<f64>().is_ok_and(f64::is_finite));
 
     let (headers, data_lines) = if has_header {
-        let hdrs: Vec<String> = first_cells.iter().map(|s| (*s).to_string()).collect();
-        (hdrs, &lines[1..])
+        (first_cells, &lines[1..])
     } else {
         let hdrs: Vec<String> = (0..first_cells.len()).map(|i| format!("col{i}")).collect();
         (hdrs, &lines[..])
@@ -871,7 +944,7 @@ pub fn parse_csv(text: &str) -> Result<CsvTable, String> {
     let ncols = headers.len();
     let mut columns = vec![Vec::with_capacity(data_lines.len()); ncols];
     for line in data_lines {
-        let cells: Vec<&str> = line.split(delim).map(|s| s.trim().trim_matches('"')).collect();
+        let cells = split_csv_line(line, delim);
         for c in 0..ncols {
             let v = cells.get(c).and_then(|s| s.parse::<f64>().ok()).unwrap_or(f64::NAN);
             columns[c].push(v);
@@ -879,6 +952,68 @@ pub fn parse_csv(text: &str) -> Result<CsvTable, String> {
     }
 
     Ok(CsvTable { headers, columns })
+}
+
+/// Detects the field delimiter on a CSV header/first line, ignoring characters inside quotes.
+fn detect_csv_delim(line: &str) -> char {
+    let mut in_quotes = false;
+    let mut has_semi = false;
+    let mut has_tab = false;
+    for ch in line.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes {
+            if ch == ',' {
+                return ',';
+            } else if ch == ';' {
+                has_semi = true;
+            } else if ch == '\t' {
+                has_tab = true;
+            }
+        }
+    }
+    if has_semi {
+        ';'
+    } else if has_tab {
+        '\t'
+    } else {
+        ','
+    }
+}
+
+/// Splits one CSV row on `delim`, honoring RFC 4180 double-quoted fields and `""` escapes.
+fn split_csv_line(line: &str, delim: char) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_quotes = false;
+    let mut was_quoted = false;
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == delim {
+            out.push(if was_quoted { std::mem::take(&mut cur) } else { cur.trim().to_string() });
+            cur.clear();
+            was_quoted = false;
+        } else if ch == '"' && cur.trim().is_empty() && !was_quoted {
+            cur.clear();
+            in_quotes = true;
+            was_quoted = true;
+        } else if !(was_quoted && ch.is_whitespace()) {
+            cur.push(ch);
+        }
+    }
+    out.push(if was_quoted { cur } else { cur.trim().to_string() });
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -904,7 +1039,7 @@ impl JsonValue {
     }
     fn as_usize(&self) -> Option<usize> {
         match self {
-            Self::Num(n) if n.is_finite() && *n >= 0.0 => Some(*n as usize),
+            Self::Num(n) if n.is_finite() && *n >= 0.0 && *n <= 1_000_000.0 => Some(*n as usize),
             _ => None,
         }
     }
@@ -1088,15 +1223,32 @@ impl<'a> JsonParser<'a> {
                     b't' => out.push('\t'),
                     b'u' => {
                         let code = self.parse_hex4()?;
-                        let ch = char::from_u32(code).ok_or_else(|| "invalid unicode escape".to_string())?;
+                        let ch = if (0xD800..=0xDBFF).contains(&code) {
+                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                return Err("unpaired high UTF-16 surrogate in JSON string".to_string());
+                            }
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("invalid low UTF-16 surrogate in JSON string".to_string());
+                            }
+                            let scalar = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                            char::from_u32(scalar).ok_or_else(|| "invalid unicode surrogate pair".to_string())?
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err("unpaired low UTF-16 surrogate in JSON string".to_string());
+                        } else {
+                            char::from_u32(code).ok_or_else(|| "invalid unicode escape".to_string())?
+                        };
                         out.push(ch);
                     }
                     _ => return Err(format!("invalid JSON escape at byte {}", self.pos)),
                 }
+            } else if b < 0x20 {
+                return Err(format!("unescaped control character 0x{b:02X} in JSON string at byte {}", self.pos));
             } else {
-                // Consume valid UTF-8 slice up to the next '"' or '\\'.
+                // Consume valid UTF-8 slice up to the next '"', '\\', or control byte.
                 let start = self.pos;
-                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'"' && self.bytes[self.pos] != b'\\' {
+                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'"' && self.bytes[self.pos] != b'\\' && self.bytes[self.pos] >= 0x20 {
                     self.pos += 1;
                 }
                 let slice = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
@@ -1120,15 +1272,48 @@ impl<'a> JsonParser<'a> {
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
-        while let Some(b) = self.peek() {
-            if b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-') {
+        match self.peek() {
+            Some(b'0') => {
                 self.pos += 1;
-            } else {
-                break;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err(format!("leading zeros are not allowed in JSON numbers at byte {start}"));
+                }
+            }
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(format!("invalid JSON number at byte {start}")),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(format!("expected digit after '.' in JSON number at byte {}", self.pos));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(format!("expected exponent digits in JSON number at byte {}", self.pos));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
             }
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "invalid number".to_string())?;
-        s.parse::<f64>().map_err(|_| format!("invalid JSON number `{s}`"))
+        let val = s.parse::<f64>().map_err(|_| format!("invalid JSON number `{s}`"))?;
+        if !val.is_finite() {
+            return Err(format!("JSON number `{s}` overflows f64"));
+        }
+        Ok(val)
     }
 
     fn expect_lit(&mut self, lit: &[u8], val: JsonValue) -> Result<JsonValue, String> {

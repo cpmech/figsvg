@@ -159,15 +159,19 @@ The grammar is:
 
 - Greek letters `\alpha` through `\omega`, `\Gamma` through `\Omega`, and the variants `\varepsilon`,
   `\vartheta`, `\varrho`, `\varsigma`, and `\varphi`.
-- The symbols `\pm`, `\mp`, `\cdot`, `\times`, `\le`, `\ge`, `\ne`, `\approx`, `\to`, `\leftarrow`,
-  `\infty`, `\partial`, `\nabla`, `\ell`, `\circ`, `\propto`, `\sim`, `\perp`, `\parallel`, `\angle`,
-  `\sum`, `\int`, and `\log`.
-- Combining accents `\hat`, `\bar`, `\tilde`, and `\dot`.
+- The symbols `\pm`, `\mp`, `\cdot`, `\times`, `\le`, `\ge`, `\ne`, `\approx`, `\equiv`, `\in`,
+  `\notin`, `\to`, `\rightarrow`, `\leftarrow`, `\Rightarrow`, `\Leftarrow`, `\leftrightarrow`,
+  `\infty`, `\partial`, `\nabla`, `\ell`, `\circ`, `\deg`, `\star`, `\propto`, `\sim`, `\perp`,
+  `\parallel`, `\|`, `\angle`, `\sum`, and `\int`.
+- Upright named operators `\sin`, `\cos`, `\tan`, `\ln`, `\log`, `\exp`, `\min`, `\max`, `\det`,
+  and `\tr`, plus spacing commands `\,`, `\;`, `\:`, and `\quad`.
+- Accents `\hat`, `\bar`, `\tilde`, and `\dot`.
 - Scripts `_x`, `_{ab}`, `^x`, and `^{ab}`, which may nest outside barred runs and return subsequent
   text to the enclosing baseline.
 - `\sqrt{x}`, the radical glyph followed by a barred radicand.
 - `\frac{a}{b}`, an inline solidus, and `\dfrac{a}{b}`, a standalone stacked fraction.
-- `\mathrm{...}`, `\mathbf{...}`, `\text{...}`, `\mathbb{...}`, and `\underline{...}`.
+- Style commands `\mathrm{...}`, `\text{...}`, `\mathbf{...}`, `\bm{...}`, `\boldsymbol{...}`,
+  `\mathbb{...}`, and `\underline{...}`.
 - Any other character is literal text, XML-escaped.
 
 A barred run, which is a radicand or a `\dfrac` part, may not contain a space because librsvg stops

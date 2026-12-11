@@ -100,11 +100,16 @@ pub fn norm(p: Pt) -> f64 {
 /// `[1.0, 0.0]` rather than dividing by zero. The result is finite and never `NaN`
 /// for a finite input.
 pub fn normalize(p: Pt) -> Pt {
-    let length = norm(p);
-    if length == 0.0 {
+    if !p[0].is_finite() || !p[1].is_finite() {
+        return [1.0, 0.0];
+    }
+    let max_c = p[0].abs().max(p[1].abs());
+    if max_c == 0.0 {
         [1.0, 0.0]
     } else {
-        scale(p, 1.0 / length)
+        let s = [p[0] / max_c, p[1] / max_c];
+        let length = norm(s);
+        [s[0] / length, s[1] / length]
     }
 }
 

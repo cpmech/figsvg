@@ -25,7 +25,7 @@ pub enum CurveSeg {
     Close,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum ShapeKind {
     Circle {
         center: Pt,
@@ -80,7 +80,7 @@ enum ShapeKind {
 }
 
 /// A 2D geometric shape, Bézier polycurve, regular grid, or FEM mesh placed in [`Axes`](crate::Axes) data space.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DataShape {
     kind: ShapeKind,
     stroke: Stroke,
@@ -101,17 +101,17 @@ impl DataShape {
     }
 
     /// Creates a data-coordinate circle centered at `center` with `radius`.
-    pub(crate) fn circle(center: Pt, radius: f64) -> Self {
+    pub fn circle(center: Pt, radius: f64) -> Self {
         Self::new(ShapeKind::Circle { center, radius })
     }
 
     /// Creates a data-coordinate axis-aligned ellipse centered at `center` with radii `(rx, ry)`.
-    pub(crate) fn ellipse(center: Pt, rx: f64, ry: f64) -> Self {
+    pub fn ellipse(center: Pt, rx: f64, ry: f64) -> Self {
         Self::new(ShapeKind::Ellipse { center, rx, ry })
     }
 
     /// Creates a circular arc in data coordinates from `start_deg` to `end_deg` (counter-clockwise).
-    pub(crate) fn arc(center: Pt, radius: f64, start_deg: f64, end_deg: f64) -> Self {
+    pub fn arc(center: Pt, radius: f64, start_deg: f64, end_deg: f64) -> Self {
         Self::new(ShapeKind::Arc {
             center,
             radius,
@@ -121,27 +121,27 @@ impl DataShape {
     }
 
     /// Creates a data-coordinate rectangle with lower-left corner `(x, y)` and size `(width, height)`.
-    pub(crate) fn rect(x: f64, y: f64, width: f64, height: f64) -> Self {
+    pub fn rect(x: f64, y: f64, width: f64, height: f64) -> Self {
         Self::new(ShapeKind::Rect { x, y, width, height })
     }
 
     /// Creates a closed data-coordinate polygon.
-    pub(crate) fn polygon(points: &[Pt]) -> Self {
+    pub fn polygon(points: &[Pt]) -> Self {
         Self::new(ShapeKind::Polygon { points: points.to_vec() })
     }
 
     /// Creates an open data-coordinate polyline.
-    pub(crate) fn polyline(points: &[Pt]) -> Self {
+    pub fn polyline(points: &[Pt]) -> Self {
         Self::new(ShapeKind::Polyline { points: points.to_vec() })
     }
 
     /// Creates a data-coordinate Bézier polycurve from `segments`.
-    pub(crate) fn polycurve(segments: &[CurveSeg]) -> Self {
+    pub fn polycurve(segments: &[CurveSeg]) -> Self {
         Self::new(ShapeKind::Polycurve { segments: segments.to_vec() })
     }
 
     /// Creates a data-coordinate arrow from `from` to `to`.
-    pub(crate) fn arrow(from: Pt, to: Pt) -> Self {
+    pub fn arrow(from: Pt, to: Pt) -> Self {
         Self::new(ShapeKind::Arrow {
             from,
             to,
@@ -149,22 +149,22 @@ impl DataShape {
         })
     }
 
-    /// Creates a regular `nx` × `ny` 2D grid covering `[xmin, xmax] × [ymin, ymax]`.
-    pub(crate) fn grid_2d(xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: usize, ny: usize) -> Self {
+    /// Creates a regular `nx` × `ny` 2D grid covering `[xmin, xmax] × [ymin, ymax]` (`nx`, `ny` clamped to `1..=512`).
+    pub fn grid_2d(xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: usize, ny: usize) -> Self {
         Self::new(ShapeKind::Grid2d {
             xmin,
             xmax,
             ymin,
             ymax,
-            nx: nx.max(1),
-            ny: ny.max(1),
+            nx: nx.clamp(1, 512),
+            ny: ny.clamp(1, 512),
             show_cell_ids: false,
             show_node_ids: false,
         })
     }
 
     /// Creates an unstructured 2D polygonal mesh rendered in data space.
-    pub(crate) fn mesh_2d(nodes: &[Pt], cells: &[&[usize]], style: MeshStyle) -> Self {
+    pub fn mesh_2d(nodes: &[Pt], cells: &[&[usize]], style: MeshStyle) -> Self {
         Self::new(ShapeKind::Mesh2d {
             nodes: nodes.to_vec(),
             cells: cells.iter().map(|c| c.to_vec()).collect(),

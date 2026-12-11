@@ -19,7 +19,7 @@ figsvg — Pure-Rust publication SVG figure & plot generator (zero dependencies)
 
 USAGE:
   figsvg render [spec.json | -] [-o out.svg]
-  figsvg plot <data.csv> --x <col> --y <col1,col2,...> [OPTIONS]
+  figsvg plot <data.csv | -> --x <col> --y <col1,col2,...> [OPTIONS]
   figsvg schema
   figsvg --help
 
@@ -78,10 +78,17 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return Ok(());
+            }
             "-o" | "--output" => {
                 i += 1;
                 let path = args.get(i).ok_or_else(|| "missing path after -o/--output".to_string())?;
                 output = Some(path.clone());
+            }
+            arg if arg.starts_with('-') && arg != "-" => {
+                return Err(format!("unknown option `{arg}`"));
             }
             arg => {
                 if input.is_none() {
@@ -112,9 +119,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_plot(args: &[String]) -> Result<(), String> {
-    let Some(csv_path) = args.first() else {
-        return Err("missing CSV file path (usage: figsvg plot data.csv --x 0 --y 1)".to_string());
-    };
+    let mut csv_path: Option<String> = None;
     let mut x_col = "0".to_string();
     let mut y_cols = vec!["1".to_string()];
     let mut labels: Vec<String> = Vec::new();
@@ -131,7 +136,7 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
     let mut legend_pos: Option<LegendPos> = None;
     let mut bg: Option<Color> = None;
 
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
         let next = |idx: &mut usize, name: &str| -> Result<String, String> {
@@ -139,11 +144,18 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
             args.get(*idx).cloned().ok_or_else(|| format!("missing value for {name}"))
         };
         match flag {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return Ok(());
+            }
             "-o" | "--output" => output = Some(next(&mut i, flag)?),
             "--x" => x_col = next(&mut i, flag)?,
             "--y" => {
                 let raw = next(&mut i, flag)?;
                 y_cols = raw.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                if y_cols.is_empty() {
+                    return Err("--y requires at least one column selector".to_string());
+                }
             }
             "--labels" => {
                 let raw = next(&mut i, flag)?;
@@ -152,10 +164,16 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
             "--width" => {
                 let raw = next(&mut i, flag)?;
                 width = raw.parse::<f64>().map_err(|_| format!("invalid --width `{raw}`"))?;
+                if !width.is_finite() || width <= 0.0 {
+                    return Err(format!("--width must be finite and positive, got `{raw}`"));
+                }
             }
             "--height" => {
                 let raw = next(&mut i, flag)?;
                 height = raw.parse::<f64>().map_err(|_| format!("invalid --height `{raw}`"))?;
+                if !height.is_finite() || height <= 0.0 {
+                    return Err(format!("--height must be finite and positive, got `{raw}`"));
+                }
             }
             "--title" => title = next(&mut i, flag)?,
             "--xlabel" => xlabel = Some(next(&mut i, flag)?),
@@ -172,12 +190,30 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
                 let raw = next(&mut i, flag)?;
                 bg = Some(Color::parse(&raw).map_err(|e| format!("--bg `{raw}`: {e}"))?);
             }
-            other => return Err(format!("unknown option `{other}`")),
+            other if other.starts_with('-') && other != "-" => {
+                return Err(format!("unknown option `{other}`"));
+            }
+            positional => {
+                if csv_path.is_none() {
+                    csv_path = Some(positional.to_string());
+                } else {
+                    return Err(format!("unexpected argument `{positional}`"));
+                }
+            }
         }
         i += 1;
     }
 
-    let text = std::fs::read_to_string(csv_path).map_err(|e| format!("cannot read `{csv_path}`: {e}"))?;
+    let Some(csv_path) = csv_path else {
+        return Err("missing CSV file path (usage: figsvg plot data.csv --x 0 --y 1)".to_string());
+    };
+    let text = if csv_path == "-" {
+        let mut buf = String::new();
+        io::stdin().read_to_string(&mut buf).map_err(|e| format!("failed reading stdin: {e}"))?;
+        buf
+    } else {
+        std::fs::read_to_string(&csv_path).map_err(|e| format!("cannot read `{csv_path}`: {e}"))?
+    };
     let table = parse_csv(&text)?;
     let x = table.column(&x_col)?;
 
