@@ -4,15 +4,17 @@
 use std::path::Path;
 
 use crate::annotate;
-use crate::canvas::{Anchor, Canvas};
+use crate::canvas::{Anchor, Canvas, Transform};
+use crate::diagram::MeshStyle;
 use crate::geom::{Pt, Rect};
 use crate::math::estimate_rich_width;
 use crate::plot::bar::{BarLabelPos, BarPlot};
-use crate::plot::contour::ContourPlot;
+use crate::plot::contour::{ColorbarPos, ContourPlot};
 use crate::plot::hist::{HistStyle, Histogram};
 use crate::plot::inset::InsetSpec;
 use crate::plot::legend::{Legend, LegendEntry, LegendPos, LegendSwatch};
 use crate::plot::series::{FillBetween, LinePlot, RayEndpoint, RefKind, RefLine};
+use crate::plot::shapes::{CurveSeg, DataShape};
 use crate::plot::slope_icon::SlopeIcon;
 use crate::plot::ticks::{generate_ticks, Scale, TickSet, TickSpec};
 use crate::style::{Color, Fill, LineStyle, Marker, Stroke, GRAY_LIGHT, GRAY_MID, LABEL_PX, PALETTE, TICK_PX};
@@ -164,9 +166,13 @@ pub struct PlotText {
     font_size: f64,
     color: Color,
     anchor: Anchor,
+    rotation: f64,
     boxed: bool,
     box_fill: Fill,
     box_border: Stroke,
+    box_radius: f64,
+    box_pad_x: f64,
+    box_pad_y: f64,
 }
 
 impl PlotText {
@@ -177,9 +183,13 @@ impl PlotText {
             font_size: TICK_PX,
             color: Color::BLACK,
             anchor: Anchor::MiddleBaseline,
+            rotation: 0.0,
             boxed: false,
             box_fill: Color::WHITE.fill_alpha(0.92),
             box_border: Stroke::hairline().with_color(GRAY_LIGHT),
+            box_radius: 3.0,
+            box_pad_x: 5.5,
+            box_pad_y: 4.0,
         }
     }
 
@@ -203,6 +213,14 @@ impl PlotText {
         self
     }
 
+    /// Rotates the text (and optional callout box) by `deg` degrees about its anchor (positive clockwise in SVG).
+    pub fn rotation(&mut self, deg: f64) -> &mut Self {
+        if deg.is_finite() {
+            self.rotation = deg;
+        }
+        self
+    }
+
     /// Wraps the annotation in a crisp rounded white callout frame.
     pub fn boxed(&mut self) -> &mut Self {
         self.boxed = true;
@@ -220,6 +238,35 @@ impl PlotText {
     pub fn box_border(&mut self, stroke: Stroke) -> &mut Self {
         self.boxed = true;
         self.box_border = stroke;
+        self
+    }
+
+    /// Sets the callout box background opacity in `[0, 1]` (also enables `boxed`).
+    pub fn box_alpha(&mut self, alpha: f64) -> &mut Self {
+        self.boxed = true;
+        self.box_fill = Fill::new(self.box_fill.color, alpha);
+        self
+    }
+
+    /// Sets the callout box corner radius in pixels (`0.0` for sharp corners; also enables `boxed`).
+    pub fn box_radius(&mut self, radius_px: f64) -> &mut Self {
+        if radius_px.is_finite() && radius_px >= 0.0 {
+            self.boxed = true;
+            self.box_radius = radius_px;
+        }
+        self
+    }
+
+    /// Sets horizontal and vertical padding inside the callout box in pixels (also enables `boxed`).
+    pub fn box_pad(&mut self, pad_x: f64, pad_y: f64) -> &mut Self {
+        if pad_x.is_finite() && pad_x >= 0.0 {
+            self.boxed = true;
+            self.box_pad_x = pad_x;
+        }
+        if pad_y.is_finite() && pad_y >= 0.0 {
+            self.boxed = true;
+            self.box_pad_y = pad_y;
+        }
         self
     }
 }
@@ -274,6 +321,7 @@ pub struct Axes {
     bars: Vec<BarPlot>,
     hists: Vec<Histogram>,
     contours: Vec<ContourPlot>,
+    shapes: Vec<DataShape>,
     ref_lines: Vec<RefLine>,
     slope_icons: Vec<SlopeIcon>,
     insets: Vec<InsetSpec>,
@@ -283,19 +331,34 @@ pub struct Axes {
     title: String,
     xlabel: String,
     ylabel: String,
+    xlabel_color: Color,
+    ylabel_color: Color,
+    xlabel_pad_px: f64,
+    ylabel_pad_px: f64,
+    ylabel_twinx: String,
+    ylabel_twinx_color: Color,
     xmin: Option<f64>,
     xmax: Option<f64>,
     ymin: Option<f64>,
     ymax: Option<f64>,
+    ymin_twinx: Option<f64>,
+    ymax_twinx: Option<f64>,
     margin_x: f64,
     margin_y: f64,
     x_scale: Scale,
     y_scale: Scale,
+    y_scale_twinx: Scale,
     invert_x: bool,
     invert_y: bool,
+    invert_y_twinx: bool,
     equal_axes: bool,
     ticks_x: TickSpec,
     ticks_y: TickSpec,
+    ticks_y_twinx: TickSpec,
+    ticks_x_rotation: f64,
+    ticks_y_rotation: f64,
+    hide_xticks: bool,
+    hide_yticks: bool,
     show_grid: bool,
     show_minor_grid: bool,
     grid_stroke: Stroke,
@@ -308,7 +371,11 @@ pub struct Axes {
     inward_ticks: bool,
     plot_background: Option<Color>,
     tick_font_size: f64,
+    tick_font_size_x: Option<f64>,
+    tick_font_size_y: Option<f64>,
     label_font_size: f64,
+    xlabel_font_size: Option<f64>,
+    ylabel_font_size: Option<f64>,
     title_font_size: f64,
     legend: Option<Legend>,
 }
@@ -328,6 +395,7 @@ impl Axes {
             bars: Vec::new(),
             hists: Vec::new(),
             contours: Vec::new(),
+            shapes: Vec::new(),
             ref_lines: Vec::new(),
             slope_icons: Vec::new(),
             insets: Vec::new(),
@@ -337,19 +405,34 @@ impl Axes {
             title: String::new(),
             xlabel: String::new(),
             ylabel: String::new(),
+            xlabel_color: Color::BLACK,
+            ylabel_color: Color::BLACK,
+            xlabel_pad_px: 0.0,
+            ylabel_pad_px: 0.0,
+            ylabel_twinx: String::new(),
+            ylabel_twinx_color: Color::BLACK,
             xmin: None,
             xmax: None,
             ymin: None,
             ymax: None,
+            ymin_twinx: None,
+            ymax_twinx: None,
             margin_x: 0.05,
             margin_y: 0.05,
             x_scale: Scale::Linear,
             y_scale: Scale::Linear,
+            y_scale_twinx: Scale::Linear,
             invert_x: false,
             invert_y: false,
+            invert_y_twinx: false,
             equal_axes: false,
             ticks_x: TickSpec::Auto,
             ticks_y: TickSpec::Auto,
+            ticks_y_twinx: TickSpec::Auto,
+            ticks_x_rotation: 0.0,
+            ticks_y_rotation: 0.0,
+            hide_xticks: false,
+            hide_yticks: false,
             show_grid: false,
             show_minor_grid: false,
             grid_stroke: Stroke::hairline().with_color(Color::new(0xdc, 0xdc, 0xdc)).with_width(0.55),
@@ -362,7 +445,11 @@ impl Axes {
             inward_ticks: false,
             plot_background: None,
             tick_font_size: TICK_PX,
+            tick_font_size_x: None,
+            tick_font_size_y: None,
             label_font_size: LABEL_PX,
+            xlabel_font_size: None,
+            ylabel_font_size: None,
             title_font_size: LABEL_PX + 0.8,
             legend: None,
         }
@@ -381,6 +468,24 @@ impl Axes {
     pub fn scatter(&mut self, x: &[f64], y: &[f64]) -> &mut LinePlot {
         let mut lp = LinePlot::new(x, y);
         lp.no_line().marker(Marker::Circle);
+        self.lines.push(lp);
+        let last = self.lines.len() - 1;
+        &mut self.lines[last]
+    }
+
+    /// Adds a 2D line series plotted against the secondary (right-hand) y-axis.
+    pub fn plot_twinx(&mut self, x: &[f64], y: &[f64]) -> &mut LinePlot {
+        let mut lp = LinePlot::new(x, y);
+        lp.twinx(true);
+        self.lines.push(lp);
+        let last = self.lines.len() - 1;
+        &mut self.lines[last]
+    }
+
+    /// Adds a 2D scatter series plotted against the secondary (right-hand) y-axis.
+    pub fn scatter_twinx(&mut self, x: &[f64], y: &[f64]) -> &mut LinePlot {
+        let mut lp = LinePlot::new(x, y);
+        lp.no_line().marker(Marker::Circle).twinx(true);
         self.lines.push(lp);
         let last = self.lines.len() - 1;
         &mut self.lines[last]
@@ -578,6 +683,76 @@ impl Axes {
         &mut self.arrows[last]
     }
 
+    /// Adds a data-coordinate circle centered at `center` with `radius`.
+    pub fn circle_data(&mut self, center: Pt, radius: f64) -> &mut DataShape {
+        self.shapes.push(DataShape::circle(center, radius));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
+    /// Adds a data-coordinate axis-aligned ellipse centered at `center` with radii `(rx, ry)`.
+    pub fn ellipse_data(&mut self, center: Pt, rx: f64, ry: f64) -> &mut DataShape {
+        self.shapes.push(DataShape::ellipse(center, rx, ry));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
+    /// Adds a data-coordinate circular arc from `start_deg` to `end_deg` (counter-clockwise).
+    pub fn arc_data(&mut self, center: Pt, radius: f64, start_deg: f64, end_deg: f64) -> &mut DataShape {
+        self.shapes.push(DataShape::arc(center, radius, start_deg, end_deg));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
+    /// Adds a data-coordinate rectangle with lower-left corner `(x, y)` and size `(width, height)`.
+    pub fn rect_data(&mut self, x: f64, y: f64, width: f64, height: f64) -> &mut DataShape {
+        self.shapes.push(DataShape::rect(x, y, width, height));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
+    /// Adds a closed data-coordinate polygon.
+    pub fn polygon_data(&mut self, points: &[Pt]) -> &mut DataShape {
+        self.shapes.push(DataShape::polygon(points));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
+    /// Adds an open data-coordinate polyline.
+    pub fn polyline_data(&mut self, points: &[Pt]) -> &mut DataShape {
+        self.shapes.push(DataShape::polyline(points));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
+    /// Adds a data-coordinate Bézier polycurve from `segments`.
+    pub fn polycurve_data(&mut self, segments: &[CurveSeg]) -> &mut DataShape {
+        self.shapes.push(DataShape::polycurve(segments));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
+    /// Adds a styled data-coordinate arrow (optionally double-headed) from `from` to `to`.
+    pub fn arrow_data(&mut self, from: Pt, to: Pt) -> &mut DataShape {
+        self.shapes.push(DataShape::arrow(from, to));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
+    /// Adds a regular `nx` × `ny` 2D grid covering `[xmin, xmax] × [ymin, ymax]` in data space.
+    pub fn grid_2d(&mut self, xmin: f64, xmax: f64, ymin: f64, ymax: f64, nx: usize, ny: usize) -> &mut DataShape {
+        self.shapes.push(DataShape::grid_2d(xmin, xmax, ymin, ymax, nx, ny));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
+    /// Adds an unstructured 2D polygonal mesh rendered directly in data space.
+    pub fn mesh_2d(&mut self, nodes: &[Pt], cells: &[&[usize]], style: MeshStyle) -> &mut DataShape {
+        self.shapes.push(DataShape::mesh_2d(nodes, cells, style));
+        let last = self.shapes.len() - 1;
+        &mut self.shapes[last]
+    }
+
     /// Registers a custom drawing callback invoked with the resolved [`DataMap`] after series are drawn.
     pub fn draw_overlay<F>(&mut self, draw: F) -> &mut Self
     where
@@ -604,6 +779,71 @@ impl Axes {
     /// Sets the y-axis label (supports inline `$...$` math).
     pub fn ylabel(&mut self, label: &str) -> &mut Self {
         self.ylabel = label.to_string();
+        self
+    }
+
+    /// Sets the x-axis label ink color.
+    pub fn xlabel_color(&mut self, color: Color) -> &mut Self {
+        self.xlabel_color = color;
+        self
+    }
+
+    /// Sets the primary y-axis spine, tick, and label color.
+    pub fn ylabel_color(&mut self, color: Color) -> &mut Self {
+        self.ylabel_color = color;
+        self
+    }
+
+    /// Sets extra padding between x-tick labels and the x-axis label in pixels.
+    pub fn xlabel_pad(&mut self, pad_px: f64) -> &mut Self {
+        if pad_px.is_finite() {
+            self.xlabel_pad_px = pad_px;
+        }
+        self
+    }
+
+    /// Sets extra padding between y-tick labels and the y-axis label in pixels.
+    pub fn ylabel_pad(&mut self, pad_px: f64) -> &mut Self {
+        if pad_px.is_finite() {
+            self.ylabel_pad_px = pad_px;
+        }
+        self
+    }
+
+    /// Sets the secondary (right-hand) y-axis label (also enables the right y-axis).
+    pub fn ylabel_twinx(&mut self, label: &str) -> &mut Self {
+        self.ylabel_twinx = label.to_string();
+        self
+    }
+
+    /// Sets the secondary (right-hand) y-axis spine, tick, and label color.
+    pub fn ylabel_twinx_color(&mut self, color: Color) -> &mut Self {
+        self.ylabel_twinx_color = color;
+        self
+    }
+
+    /// Sets explicit limits `(ymin, ymax)` for the secondary (right-hand) y-axis.
+    pub fn ylim_twinx(&mut self, ymin: f64, ymax: f64) -> &mut Self {
+        self.ymin_twinx = ymin.is_finite().then_some(ymin);
+        self.ymax_twinx = ymax.is_finite().then_some(ymax);
+        self
+    }
+
+    /// Switches the secondary (right-hand) y-axis between base-10 log (`true`) and linear (`false`).
+    pub fn log_y_twinx(&mut self, log: bool) -> &mut Self {
+        self.y_scale_twinx = if log { Scale::Log10 } else { Scale::Linear };
+        self
+    }
+
+    /// Inverts the secondary (right-hand) y-axis direction when `true`.
+    pub fn invert_y_twinx(&mut self, invert: bool) -> &mut Self {
+        self.invert_y_twinx = invert;
+        self
+    }
+
+    /// Sets the tick generator for the secondary (right-hand) y-axis.
+    pub fn ticks_y_twinx(&mut self, spec: TickSpec) -> &mut Self {
+        self.ticks_y_twinx = spec;
         self
     }
 
@@ -843,6 +1083,66 @@ impl Axes {
         self
     }
 
+    /// Sets the rotation angle in SVG degrees for x-axis tick labels (e.g. `-45.0` tilts upward-right).
+    pub fn ticks_x_rotation(&mut self, deg: f64) -> &mut Self {
+        if deg.is_finite() {
+            self.ticks_x_rotation = deg;
+        }
+        self
+    }
+
+    /// Sets the rotation angle in SVG degrees for y-axis tick labels.
+    pub fn ticks_y_rotation(&mut self, deg: f64) -> &mut Self {
+        if deg.is_finite() {
+            self.ticks_y_rotation = deg;
+        }
+        self
+    }
+
+    /// Hides x-axis tick marks and tick labels while keeping frame spines intact when `true`.
+    pub fn hide_xticks(&mut self, hide: bool) -> &mut Self {
+        self.hide_xticks = hide;
+        self
+    }
+
+    /// Hides y-axis tick marks and tick labels while keeping frame spines intact when `true`.
+    pub fn hide_yticks(&mut self, hide: bool) -> &mut Self {
+        self.hide_yticks = hide;
+        self
+    }
+
+    /// Overrides the x-axis tick label font size in pixels.
+    pub fn ticks_x_font_size(&mut self, size_px: f64) -> &mut Self {
+        if size_px.is_finite() && size_px > 0.0 {
+            self.tick_font_size_x = Some(size_px);
+        }
+        self
+    }
+
+    /// Overrides the y-axis tick label font size in pixels.
+    pub fn ticks_y_font_size(&mut self, size_px: f64) -> &mut Self {
+        if size_px.is_finite() && size_px > 0.0 {
+            self.tick_font_size_y = Some(size_px);
+        }
+        self
+    }
+
+    /// Overrides the x-axis label font size in pixels.
+    pub fn xlabel_font_size(&mut self, size_px: f64) -> &mut Self {
+        if size_px.is_finite() && size_px > 0.0 {
+            self.xlabel_font_size = Some(size_px);
+        }
+        self
+    }
+
+    /// Overrides the y-axis label font size in pixels.
+    pub fn ylabel_font_size(&mut self, size_px: f64) -> &mut Self {
+        if size_px.is_finite() && size_px > 0.0 {
+            self.ylabel_font_size = Some(size_px);
+        }
+        self
+    }
+
     /// Enables the legend at `pos` and returns a mutable reference for further customization.
     pub fn legend(&mut self, pos: LegendPos) -> &mut Legend {
         let legend = self.legend.get_or_insert_with(Legend::new);
@@ -858,30 +1158,106 @@ impl Axes {
 
     // --- Rendering ----------------------------------------------------------
 
+    /// Returns whether this panel has an active secondary (right-hand) y-axis.
+    fn has_twinx(&self) -> bool {
+        !self.ylabel_twinx.is_empty() || self.lines.iter().any(|l| l.twinx)
+    }
+
+    /// Returns the first contour plot requesting a colorbar (for `Figure::shared_colorbar`).
+    pub(crate) fn primary_colorbar_contour(&self) -> Option<&ContourPlot> {
+        self.contours.iter().find(|c| c.wants_colorbar())
+    }
+
+    fn resolved_xtick_font(&self) -> f64 {
+        self.tick_font_size_x.unwrap_or(self.tick_font_size)
+    }
+
+    fn resolved_ytick_font(&self) -> f64 {
+        self.tick_font_size_y.unwrap_or(self.tick_font_size)
+    }
+
+    fn resolved_xlabel_font(&self) -> f64 {
+        self.xlabel_font_size.unwrap_or(self.label_font_size)
+    }
+
+    fn resolved_ylabel_font(&self) -> f64 {
+        self.ylabel_font_size.unwrap_or(self.label_font_size)
+    }
+
+    /// Computes this panel's natural `(left, bottom)` margins for `Figure::align_labels`.
+    pub(crate) fn compute_natural_margins(&self, rect: Rect, opts: RenderOptions) -> (f64, f64) {
+        if rect.width <= 1.0 || rect.height <= 1.0 {
+            return (0.0, 0.0);
+        }
+        let entries = self.collect_legend_entries();
+        let (xmin, xmax, ymin, ymax) = self.resolve_bounds();
+        let (eff_ticks_x, eff_ticks_y) = self.effective_tick_specs();
+        let prelim_w = (rect.width - 56.0).max(40.0);
+        let prelim_h = (rect.height - 46.0).max(40.0);
+        let prelim_xt = if self.hide_axes || self.hide_xticks || opts.suppress_x {
+            TickSet::default()
+        } else {
+            generate_ticks(xmin, xmax, self.x_scale, &eff_ticks_x, prelim_w, false)
+        };
+        let prelim_yt = if self.hide_axes || self.hide_yticks || opts.suppress_y {
+            TickSet::default()
+        } else {
+            generate_ticks(ymin, ymax, self.y_scale, &eff_ticks_y, prelim_h, true)
+        };
+        let prelim_yt2 = if self.hide_axes || !self.has_twinx() {
+            TickSet::default()
+        } else {
+            let (y2_min, y2_max) = self.resolve_twinx_y_bounds();
+            generate_ticks(y2_min, y2_max, self.y_scale_twinx, &self.ticks_y_twinx, prelim_h, true)
+        };
+        let m = self.compute_margins(&prelim_xt, &prelim_yt, &prelim_yt2, &entries, rect, opts);
+        (m.left, m.bottom)
+    }
+
     /// Renders this `Axes` inside `rect` on `canvas`.
     pub fn render_to(&self, canvas: &mut Canvas, rect: Rect) {
+        self.render_to_with_options(canvas, rect, RenderOptions::default());
+    }
+
+    /// Renders this `Axes` inside `rect` on `canvas` with layout overrides from [`Figure`](crate::Figure).
+    pub(crate) fn render_to_with_options(&self, canvas: &mut Canvas, rect: Rect, opts: RenderOptions) {
         if rect.width <= 1.0 || rect.height <= 1.0 {
             return;
         }
         let entries = self.collect_legend_entries();
         let (xmin, xmax, ymin, ymax) = self.resolve_bounds();
         let (eff_ticks_x, eff_ticks_y) = self.effective_tick_specs();
+        let hide_x = self.hide_axes || self.hide_xticks || opts.suppress_x;
+        let hide_y = self.hide_axes || self.hide_yticks || opts.suppress_y;
+        let has_twinx = self.has_twinx();
+        let (y2_min, y2_max) = if has_twinx { self.resolve_twinx_y_bounds() } else { (0.0, 1.0) };
 
         // First pass: estimate ticks to size margins accurately so labels never clip.
         let prelim_w = (rect.width - 56.0).max(40.0);
         let prelim_h = (rect.height - 46.0).max(40.0);
-        let prelim_xt = if self.hide_axes {
+        let prelim_xt = if hide_x {
             TickSet::default()
         } else {
             generate_ticks(xmin, xmax, self.x_scale, &eff_ticks_x, prelim_w, false)
         };
-        let prelim_yt = if self.hide_axes {
+        let prelim_yt = if hide_y {
             TickSet::default()
         } else {
             generate_ticks(ymin, ymax, self.y_scale, &eff_ticks_y, prelim_h, true)
         };
+        let prelim_yt2 = if self.hide_axes || !has_twinx {
+            TickSet::default()
+        } else {
+            generate_ticks(y2_min, y2_max, self.y_scale_twinx, &self.ticks_y_twinx, prelim_h, true)
+        };
 
-        let margins = self.compute_margins(&prelim_xt, &prelim_yt, &entries, rect);
+        let mut margins = self.compute_margins(&prelim_xt, &prelim_yt, &prelim_yt2, &entries, rect, opts);
+        if opts.min_left_margin > margins.left {
+            margins.left = opts.min_left_margin.min(rect.width * 0.46);
+        }
+        if opts.min_bottom_margin > margins.bottom {
+            margins.bottom = opts.min_bottom_margin.min(rect.height * 0.46);
+        }
         let mut plot_rect = rect.inset(margins.left, margins.top, margins.right, margins.bottom);
         if plot_rect.width <= 4.0 || plot_rect.height <= 4.0 {
             return;
@@ -903,6 +1279,17 @@ impl Axes {
             invert_x: self.invert_x,
             invert_y: self.invert_y,
         };
+        let map_twinx = DataMap {
+            plot_rect,
+            xmin,
+            xmax,
+            ymin: y2_min,
+            ymax: y2_max,
+            x_scale: self.x_scale,
+            y_scale: self.y_scale_twinx,
+            invert_x: self.invert_x,
+            invert_y: self.invert_y_twinx,
+        };
 
         let xticks = if self.hide_axes {
             TickSet::default()
@@ -913,6 +1300,11 @@ impl Axes {
             TickSet::default()
         } else {
             generate_ticks(ymin, ymax, self.y_scale, &eff_ticks_y, plot_rect.height, true)
+        };
+        let yticks_twinx = if self.hide_axes || !has_twinx {
+            TickSet::default()
+        } else {
+            generate_ticks(y2_min, y2_max, self.y_scale_twinx, &self.ticks_y_twinx, plot_rect.height, true)
         };
 
         // 1. Optional plot-area background.
@@ -933,7 +1325,7 @@ impl Axes {
             self.draw_grid(canvas, &map, &xticks, &yticks);
         }
 
-        // 3. Clipped data layer (contours, bands, histograms, bars, reference lines, curves, clipped markers).
+        // 3. Clipped data layer (contours, bands, histograms, bars, shapes, reference lines, curves, clipped markers).
         let clip = canvas.clip_rect(plot_rect.left(), plot_rect.top(), plot_rect.right(), plot_rect.bottom());
         let mut occupied_points: Vec<Pt> = Vec::new();
         canvas.group(None, Some(clip), |c| {
@@ -946,13 +1338,23 @@ impl Axes {
             self.draw_fills(c, &map);
             self.draw_histograms(c, &map, &mut occupied_points);
             self.draw_bars(c, &map, &mut occupied_points);
+            for shape in &self.shapes {
+                if shape.clip {
+                    shape.render(c, &map);
+                }
+            }
             self.draw_ref_lines(c, &map);
-            self.draw_lines(c, &map, true, &mut occupied_points);
+            self.draw_lines(c, &map, &map_twinx, true, &mut occupied_points);
         });
 
-        // 4. Unclipped markers (for series with `stop_clip(true)`).
+        // 4. Unclipped shapes and markers (for items with `stop_clip(true)`).
+        for shape in &self.shapes {
+            if !shape.clip {
+                shape.render(canvas, &map);
+            }
+        }
         let mut scratch = Vec::new();
-        self.draw_lines(canvas, &map, false, &mut scratch);
+        self.draw_lines(canvas, &map, &map_twinx, false, &mut scratch);
 
         // 5. Slope icons, arrows, text annotations, and custom data-coordinate overlays.
         for icon in &self.slope_icons {
@@ -971,9 +1373,11 @@ impl Axes {
         }
 
         // 6. Frame spines, ticks, tick labels, axis labels, and title.
+        let drawn_xt = if hide_x { TickSet::default() } else { xticks };
+        let drawn_yt = if hide_y { TickSet::default() } else { yticks };
         if !self.hide_axes {
-            self.draw_frame_and_ticks(canvas, &map, &xticks, &yticks);
-            self.draw_labels(canvas, &map, &margins);
+            self.draw_frame_and_ticks(canvas, &map, &map_twinx, &drawn_xt, &drawn_yt, &yticks_twinx, has_twinx);
+            self.draw_labels(canvas, &map, &margins, opts, has_twinx);
         } else if !self.title.is_empty() {
             let title_y = rect.top() + 4.0 + self.title_font_size * 0.85;
             canvas.rich_text(
@@ -985,9 +1389,17 @@ impl Axes {
             );
         }
 
-        // 7. Colorbar (for the first contour that requests one).
-        if let Some(contour) = self.contours.iter().find(|c| c.wants_colorbar()) {
-            contour.render_colorbar(canvas, plot_rect);
+        // 7. Colorbar (for the first contour that requests one, unless suppressed by Figure::shared_colorbar).
+        if !opts.suppress_colorbar {
+            if let Some(contour) = self.contours.iter().find(|c| c.wants_colorbar()) {
+                let offset = match contour.colorbar_pos {
+                    ColorbarPos::Right => margins.twinx_space,
+                    ColorbarPos::Left => margins.ytick_space + margins.ylabel_space,
+                    ColorbarPos::Bottom => margins.xtick_space + margins.xlabel_space,
+                    ColorbarPos::Top => 0.0,
+                };
+                contour.render_colorbar_at(canvas, plot_rect, contour.colorbar_pos, offset);
+            }
         }
 
         // 8. Magnified insets.
@@ -1026,7 +1438,7 @@ impl Axes {
         } else {
             generate_ticks(ymin, ymax, self.y_scale, &eff_ticks_y, prelim_h, true)
         };
-        let margins = self.compute_margins(&prelim_xt, &prelim_yt, &entries, rect);
+        let margins = self.compute_margins(&prelim_xt, &prelim_yt, &TickSet::default(), &entries, rect, RenderOptions::default());
         let mut plot_rect = rect.inset(margins.left, margins.top, margins.right, margins.bottom);
         if plot_rect.width <= 4.0 || plot_rect.height <= 4.0 {
             return None;
@@ -1134,7 +1546,49 @@ impl Axes {
                 });
             }
         }
+        for shape in &self.shapes {
+            if let Some(entry) = shape.legend_entry() {
+                entries.push(entry);
+            }
+        }
         entries
+    }
+
+    fn resolve_twinx_y_bounds(&self) -> (f64, f64) {
+        let mut y_lo = f64::INFINITY;
+        let mut y_hi = f64::NEG_INFINITY;
+        let accept = |v: f64, scale: Scale| -> bool { v.is_finite() && (scale == Scale::Linear || v > 0.0) };
+        for line in &self.lines {
+            if !line.twinx {
+                continue;
+            }
+            for (&x, &y) in line.x.iter().zip(&line.y) {
+                if accept(x, self.x_scale) && accept(y, self.y_scale_twinx) {
+                    y_lo = y_lo.min(y);
+                    y_hi = y_hi.max(y);
+                }
+            }
+        }
+        if !y_lo.is_finite() || !y_hi.is_finite() {
+            (y_lo, y_hi) = if self.y_scale_twinx == Scale::Log10 { (0.1, 10.0) } else { (0.0, 1.0) };
+        }
+        let (mut ymin, mut ymax) = pad_range(y_lo, y_hi, self.y_scale_twinx, self.margin_y);
+        if let Some(v) = self.ymin_twinx {
+            ymin = v;
+        }
+        if let Some(v) = self.ymax_twinx {
+            ymax = v;
+        }
+        if ymin >= ymax {
+            if self.y_scale_twinx == Scale::Log10 {
+                let base = ymin.max(1e-6);
+                ymin = base * 0.5;
+                ymax = base * 2.0;
+            } else {
+                ymax = ymin + 1.0;
+            }
+        }
+        (ymin, ymax)
     }
 
     pub(crate) fn resolve_bounds(&self) -> (f64, f64, f64, f64) {
@@ -1147,7 +1601,12 @@ impl Axes {
 
         for line in &self.lines {
             for (&x, &y) in line.x.iter().zip(&line.y) {
-                if accept(x, self.x_scale) && accept(y, self.y_scale) {
+                if line.twinx {
+                    if accept(x, self.x_scale) && accept(y, self.y_scale_twinx) {
+                        x_lo = x_lo.min(x);
+                        x_hi = x_hi.max(x);
+                    }
+                } else if accept(x, self.x_scale) && accept(y, self.y_scale) {
                     x_lo = x_lo.min(x);
                     x_hi = x_hi.max(x);
                     y_lo = y_lo.min(y);
@@ -1239,6 +1698,18 @@ impl Axes {
                 y_hi = y_hi.max(cy1);
             }
         }
+        for shape in &self.shapes {
+            if let Some((sx0, sx1, sy0, sy1)) = shape.bounds() {
+                if accept(sx0, self.x_scale) && accept(sx1, self.x_scale) {
+                    x_lo = x_lo.min(sx0);
+                    x_hi = x_hi.max(sx1);
+                }
+                if accept(sy0, self.y_scale) && accept(sy1, self.y_scale) {
+                    y_lo = y_lo.min(sy0);
+                    y_hi = y_hi.max(sy1);
+                }
+            }
+        }
 
         if !x_lo.is_finite() || !x_hi.is_finite() {
             (x_lo, x_hi) = if self.x_scale == Scale::Log10 { (0.1, 10.0) } else { (0.0, 1.0) };
@@ -1297,35 +1768,41 @@ impl Axes {
         (xmin, xmax, ymin, ymax)
     }
 
-    fn compute_margins(&self, xticks: &TickSet, yticks: &TickSet, entries: &[LegendEntry], rect: Rect) -> Margins {
+    fn compute_margins(
+        &self,
+        xticks: &TickSet,
+        yticks: &TickSet,
+        yticks_twinx: &TickSet,
+        entries: &[LegendEntry],
+        rect: Rect,
+        opts: RenderOptions,
+    ) -> Margins {
         let outer = 4.5;
         let tick_gap = if self.inward_ticks { 3.5 } else { MAJOR_TICK_PX + 3.0 };
+        let xtick_fs = self.resolved_xtick_font();
+        let ytick_fs = self.resolved_ytick_font();
+        let xlabel_fs = self.resolved_xlabel_font();
+        let ylabel_fs = self.resolved_ylabel_font();
         let title_space = if self.title.is_empty() { 0.0 } else { self.title_font_size * 1.45 + 4.0 };
 
         // Compact margins when spines cross inside the plot box (`origin_axes` mode).
         if self.origin_axes.is_some() && !self.hide_axes {
-            let x_end_w = if self.xlabel.is_empty() {
+            let x_end_w = if self.xlabel.is_empty() || opts.suppress_x {
                 0.0
             } else {
-                estimate_rich_width(&self.xlabel, self.label_font_size) + 8.0
+                estimate_rich_width(&self.xlabel, xlabel_fs) + 8.0
             };
-            let y_end_h = if self.ylabel.is_empty() {
+            let y_end_h = if self.ylabel.is_empty() || opts.suppress_y {
                 0.0
             } else {
-                self.label_font_size * 1.45 + 4.0
+                ylabel_fs * 1.45 + 4.0
             };
-            let first_xtick_half_w = xticks
-                .major
-                .first()
-                .map_or(0.0, |t| multiline_rich_width(&t.label, self.tick_font_size) * 0.56);
-            let last_xtick_half_w = xticks
-                .major
-                .last()
-                .map_or(0.0, |t| multiline_rich_width(&t.label, self.tick_font_size) * 0.56);
+            let first_xtick_half_w = xticks.major.first().map_or(0.0, |t| multiline_rich_width(&t.label, xtick_fs) * 0.56);
+            let last_xtick_half_w = xticks.major.last().map_or(0.0, |t| multiline_rich_width(&t.label, xtick_fs) * 0.56);
             let left = (outer + first_xtick_half_w).max(outer + 6.0);
             let right = (outer + last_xtick_half_w).max(outer + x_end_w).max(outer + 6.0);
             let top = outer + title_space.max(y_end_h) + 4.0;
-            let bottom = outer + tick_gap + self.tick_font_size * 1.25;
+            let bottom = outer + tick_gap + xtick_fs * 1.25;
             return Margins {
                 left,
                 right,
@@ -1333,7 +1810,11 @@ impl Axes {
                 bottom,
                 tick_gap,
                 ytick_space: 0.0,
-                xtick_space: tick_gap + self.tick_font_size * 1.15,
+                ylabel_space: 0.0,
+                xtick_space: tick_gap + xtick_fs * 1.15,
+                xlabel_space: 0.0,
+                twinx_tick_space: 0.0,
+                twinx_space: 0.0,
                 outside_top_y: rect.top() + outer + title_space,
                 outside_bottom_y: rect.bottom() - outer,
             };
@@ -1342,10 +1823,19 @@ impl Axes {
         let max_ytick_w = if self.hide_axes || yticks.major.is_empty() {
             0.0
         } else {
+            let sin_y = self.ticks_y_rotation.to_radians().sin().abs();
+            let cos_y = self.ticks_y_rotation.to_radians().cos().abs();
             yticks
                 .major
                 .iter()
-                .map(|t| multiline_rich_width(&t.label, self.tick_font_size) * 1.08)
+                .map(|t| {
+                    let w = multiline_rich_width(&t.label, ytick_fs) * 1.08;
+                    if self.ticks_y_rotation == 0.0 {
+                        w
+                    } else {
+                        w * cos_y + ytick_fs * 1.15 * sin_y
+                    }
+                })
                 .fold(0.0_f64, f64::max)
         };
         let max_xtick_lines = if self.hide_axes || xticks.major.is_empty() {
@@ -1353,37 +1843,44 @@ impl Axes {
         } else {
             xticks.major.iter().map(|t| t.label.lines().count().max(1)).max().unwrap_or(1)
         };
+        let max_xtick_rot_h = if self.hide_axes || xticks.major.is_empty() || self.ticks_x_rotation == 0.0 {
+            0.0
+        } else {
+            let sin_x = self.ticks_x_rotation.to_radians().sin().abs();
+            let cos_x = self.ticks_x_rotation.to_radians().cos().abs();
+            xticks
+                .major
+                .iter()
+                .map(|t| multiline_rich_width(&t.label, xtick_fs) * 1.06 * sin_x + xtick_fs * 1.15 * cos_x)
+                .fold(0.0_f64, f64::max)
+        };
         let last_xtick_half_w = if self.hide_axes {
             0.0
         } else {
-            xticks
-                .major
-                .last()
-                .map_or(0.0, |t| multiline_rich_width(&t.label, self.tick_font_size) * 0.56)
+            xticks.major.last().map_or(0.0, |t| multiline_rich_width(&t.label, xtick_fs) * 0.56)
         };
         let first_xtick_half_w = if self.hide_axes {
             0.0
         } else {
-            xticks
-                .major
-                .first()
-                .map_or(0.0, |t| multiline_rich_width(&t.label, self.tick_font_size) * 0.56)
+            xticks.major.first().map_or(0.0, |t| multiline_rich_width(&t.label, xtick_fs) * 0.56)
         };
 
-        let ylabel_space = if self.hide_axes || self.ylabel.is_empty() {
+        let ylabel_space = if self.hide_axes || opts.suppress_y || self.ylabel.is_empty() {
             0.0
         } else {
-            self.label_font_size * 1.45 + 4.0
+            ylabel_fs * 1.45 + 4.0 + self.ylabel_pad_px.max(0.0)
         };
-        let xlabel_space = if self.hide_axes || self.xlabel.is_empty() {
+        let xlabel_space = if self.hide_axes || opts.suppress_x || self.xlabel.is_empty() {
             0.0
         } else {
-            self.label_font_size * 1.35 + 4.0
+            xlabel_fs * 1.35 + 4.0 + self.xlabel_pad_px.max(0.0)
         };
         let xtick_space = if self.hide_axes || xticks.major.is_empty() {
             0.0
+        } else if self.ticks_x_rotation != 0.0 {
+            tick_gap + max_xtick_rot_h + 2.0
         } else {
-            tick_gap + self.tick_font_size * (1.15 + 1.20 * (max_xtick_lines - 1) as f64)
+            tick_gap + xtick_fs * (1.15 + 1.20 * (max_xtick_lines - 1) as f64)
         };
         let ytick_space = if self.hide_axes || yticks.major.is_empty() {
             0.0
@@ -1391,14 +1888,40 @@ impl Axes {
             tick_gap + max_ytick_w + 3.0
         };
 
+        // Secondary right-hand y-axis (twinx) margin.
+        let twinx_tick_space = if self.hide_axes || yticks_twinx.major.is_empty() {
+            0.0
+        } else {
+            let max_w2 = yticks_twinx
+                .major
+                .iter()
+                .map(|t| multiline_rich_width(&t.label, ytick_fs) * 1.08)
+                .fold(0.0_f64, f64::max);
+            tick_gap + max_w2 + 3.0
+        };
+        let twinx_label_space = if self.hide_axes || self.ylabel_twinx.is_empty() {
+            0.0
+        } else {
+            ylabel_fs * 1.45 + 4.0
+        };
+        let twinx_space = twinx_tick_space + twinx_label_space;
+
         let mut left = (outer + ylabel_space + ytick_space).max(outer + first_xtick_half_w);
-        let mut right = (outer + last_xtick_half_w).max(outer + 4.0);
+        let mut right = (outer + last_xtick_half_w).max(outer + 4.0).max(outer + twinx_space);
         let mut top = outer + title_space + if self.hide_axes { 0.0 } else { 4.0 };
         let mut bottom = outer + xtick_space + xlabel_space;
 
-        // Reserve right space for contour colorbar when enabled.
-        if let Some(contour) = self.contours.iter().find(|c| c.wants_colorbar()) {
-            right = right.max(outer + contour.colorbar_margin_px());
+        // Reserve space for contour colorbar according to its position.
+        if !opts.suppress_colorbar {
+            if let Some(contour) = self.contours.iter().find(|c| c.wants_colorbar()) {
+                let cb = contour.colorbar_margin_px();
+                match contour.colorbar_pos {
+                    ColorbarPos::Right => right = right.max(outer + twinx_space + cb),
+                    ColorbarPos::Left => left += cb,
+                    ColorbarPos::Bottom => bottom += cb,
+                    ColorbarPos::Top => top += cb,
+                }
+            }
         }
 
         let mut outside_top_y = rect.top() + outer + title_space;
@@ -1451,7 +1974,11 @@ impl Axes {
             bottom,
             tick_gap,
             ytick_space,
+            ylabel_space,
             xtick_space,
+            xlabel_space,
+            twinx_tick_space,
+            twinx_space,
             outside_top_y,
             outside_bottom_y,
         }
@@ -1764,8 +2291,9 @@ impl Axes {
         }
     }
 
-    fn draw_lines(&self, canvas: &mut Canvas, map: &DataMap, clipped_pass: bool, occupied: &mut Vec<Pt>) {
+    fn draw_lines(&self, canvas: &mut Canvas, map: &DataMap, map_twinx: &DataMap, clipped_pass: bool, occupied: &mut Vec<Pt>) {
         for (idx, line) in self.lines.iter().enumerate() {
+            let active_map = if line.twinx { map_twinx } else { map };
             let fallback = PALETTE[idx % PALETTE.len()];
             let stroke = line.resolved_stroke(fallback);
             let marker = line.resolved_marker(fallback);
@@ -1773,9 +2301,9 @@ impl Axes {
             if clipped_pass {
                 let mut segment: Vec<Pt> = Vec::new();
                 for (&x, &y) in line.x.iter().zip(&line.y) {
-                    if let Some(pt) = map.to_px(x, y) {
+                    if let Some(pt) = active_map.to_px(x, y) {
                         segment.push(pt);
-                        if map.plot_rect.contains(pt) {
+                        if active_map.plot_rect.contains(pt) {
                             occupied.push(pt);
                         }
                     } else if segment.len() >= 2 {
@@ -1799,7 +2327,7 @@ impl Axes {
                         if i % stride != 0 {
                             continue;
                         }
-                        if let Some(pt) = map.to_px(x, y) {
+                        if let Some(pt) = active_map.to_px(x, y) {
                             canvas.marker(pt, &m);
                         }
                     }
@@ -1808,10 +2336,25 @@ impl Axes {
         }
     }
 
-    fn draw_frame_and_ticks(&self, canvas: &mut Canvas, map: &DataMap, xticks: &TickSet, yticks: &TickSet) {
+    fn draw_frame_and_ticks(
+        &self,
+        canvas: &mut Canvas,
+        map: &DataMap,
+        map_twinx: &DataMap,
+        xticks: &TickSet,
+        yticks: &TickSet,
+        yticks_twinx: &TickSet,
+        has_twinx: bool,
+    ) {
         let r = map.plot_rect;
         let spine = Stroke::medium();
+        let left_spine = Stroke::medium().with_color(self.ylabel_color);
+        let right_spine = Stroke::medium().with_color(if has_twinx { self.ylabel_twinx_color } else { Color::BLACK });
         let tick_stroke = Stroke::hairline().with_width(0.75);
+        let left_tick_stroke = tick_stroke.with_color(self.ylabel_color);
+        let right_tick_stroke = tick_stroke.with_color(self.ylabel_twinx_color);
+        let xtick_fs = self.resolved_xtick_font();
+        let ytick_fs = self.resolved_ytick_font();
         let dir = if self.inward_ticks { -1.0 } else { 1.0 };
 
         if let Some((ox, oy)) = self.origin_axes {
@@ -1888,10 +2431,10 @@ impl Axes {
         }
 
         if self.frame.left {
-            canvas.line([r.left(), r.top()], [r.left(), r.bottom()], &spine);
+            canvas.line([r.left(), r.top()], [r.left(), r.bottom()], &left_spine);
         }
-        if self.frame.right {
-            canvas.line([r.right(), r.top()], [r.right(), r.bottom()], &spine);
+        if self.frame.right || has_twinx {
+            canvas.line([r.right(), r.top()], [r.right(), r.bottom()], &right_spine);
         }
         if self.frame.bottom {
             canvas.line([r.left(), r.bottom()], [r.right(), r.bottom()], &spine);
@@ -1909,16 +2452,17 @@ impl Axes {
             for t in &xticks.major {
                 if let Some(px) = map.x_to_px(t.value) {
                     canvas.line([px, r.bottom()], [px, r.bottom() + dir * MAJOR_TICK_PX], &tick_stroke);
-                    let label_y = r.bottom() + (if self.inward_ticks { 3.5 } else { MAJOR_TICK_PX + 3.0 }) + self.tick_font_size * 0.78;
-                    draw_multiline_rich(
-                        canvas,
-                        &t.label,
-                        [px, label_y],
-                        self.tick_font_size,
-                        Anchor::MiddleBaseline,
-                        Color::BLACK,
-                        false,
-                    );
+                    let label_y = r.bottom() + (if self.inward_ticks { 3.5 } else { MAJOR_TICK_PX + 3.0 }) + xtick_fs * 0.78;
+                    if self.ticks_x_rotation != 0.0 {
+                        let anchor = if self.ticks_x_rotation < 0.0 {
+                            Anchor::EndBaseline
+                        } else {
+                            Anchor::StartBaseline
+                        };
+                        canvas.rich_text_rotated(&t.label, [px, label_y], self.ticks_x_rotation, xtick_fs, anchor, Color::BLACK);
+                    } else {
+                        draw_multiline_rich(canvas, &t.label, [px, label_y], xtick_fs, Anchor::MiddleBaseline, Color::BLACK, false);
+                    }
                 }
             }
         }
@@ -1926,20 +2470,46 @@ impl Axes {
         if self.frame.left {
             for &yv in &yticks.minor {
                 if let Some(py) = map.y_to_px(yv) {
-                    canvas.line([r.left(), py], [r.left() - dir * MINOR_TICK_PX, py], &tick_stroke);
+                    canvas.line([r.left(), py], [r.left() - dir * MINOR_TICK_PX, py], &left_tick_stroke);
                 }
             }
             for t in &yticks.major {
                 if let Some(py) = map.y_to_px(t.value) {
-                    canvas.line([r.left(), py], [r.left() - dir * MAJOR_TICK_PX, py], &tick_stroke);
+                    canvas.line([r.left(), py], [r.left() - dir * MAJOR_TICK_PX, py], &left_tick_stroke);
                     let label_x = r.left() - (if self.inward_ticks { 3.5 } else { MAJOR_TICK_PX + 3.0 });
+                    if self.ticks_y_rotation != 0.0 {
+                        canvas.rich_text_rotated(
+                            &t.label,
+                            [label_x, py + ytick_fs * 0.30],
+                            self.ticks_y_rotation,
+                            ytick_fs,
+                            Anchor::EndBaseline,
+                            self.ylabel_color,
+                        );
+                    } else {
+                        draw_multiline_rich(canvas, &t.label, [label_x, py], ytick_fs, Anchor::EndBaseline, self.ylabel_color, true);
+                    }
+                }
+            }
+        }
+
+        if has_twinx {
+            for &yv in &yticks_twinx.minor {
+                if let Some(py) = map_twinx.y_to_px(yv) {
+                    canvas.line([r.right(), py], [r.right() + dir * MINOR_TICK_PX, py], &right_tick_stroke);
+                }
+            }
+            for t in &yticks_twinx.major {
+                if let Some(py) = map_twinx.y_to_px(t.value) {
+                    canvas.line([r.right(), py], [r.right() + dir * MAJOR_TICK_PX, py], &right_tick_stroke);
+                    let label_x = r.right() + (if self.inward_ticks { 3.5 } else { MAJOR_TICK_PX + 3.0 });
                     draw_multiline_rich(
                         canvas,
                         &t.label,
                         [label_x, py],
-                        self.tick_font_size,
-                        Anchor::EndBaseline,
-                        Color::BLACK,
+                        ytick_fs,
+                        Anchor::StartBaseline,
+                        self.ylabel_twinx_color,
                         true,
                     );
                 }
@@ -1947,29 +2517,31 @@ impl Axes {
         }
     }
 
-    fn draw_labels(&self, canvas: &mut Canvas, map: &DataMap, margins: &Margins) {
+    fn draw_labels(&self, canvas: &mut Canvas, map: &DataMap, margins: &Margins, opts: RenderOptions, has_twinx: bool) {
         let r = map.plot_rect;
+        let xlabel_fs = self.resolved_xlabel_font();
+        let ylabel_fs = self.resolved_ylabel_font();
         if let Some((ox, oy)) = self.origin_axes {
             let axis_x = map.x_to_px(ox).unwrap_or_else(|| r.left()).clamp(r.left(), r.right());
             let axis_y = map.y_to_px(oy).unwrap_or_else(|| r.bottom()).clamp(r.top(), r.bottom());
             let x_hi_px = self.origin_x_bounds.and_then(|(_, hi)| map.x_to_px(hi)).unwrap_or_else(|| r.right());
             let y_hi_px = self.origin_y_bounds.and_then(|(_, hi)| map.y_to_px(hi)).unwrap_or_else(|| r.top());
-            if !self.xlabel.is_empty() {
+            if !self.xlabel.is_empty() && !opts.suppress_x {
                 canvas.rich_text(
                     &self.xlabel,
-                    [x_hi_px + 4.5, axis_y + self.label_font_size * 0.30],
-                    self.label_font_size,
+                    [x_hi_px + 4.5, axis_y + xlabel_fs * 0.30],
+                    xlabel_fs,
                     Anchor::StartBaseline,
-                    Color::BLACK,
+                    self.xlabel_color,
                 );
             }
-            if !self.ylabel.is_empty() {
+            if !self.ylabel.is_empty() && !opts.suppress_y {
                 canvas.rich_text(
                     &self.ylabel,
                     [axis_x, y_hi_px - 5.5],
-                    self.label_font_size,
+                    ylabel_fs,
                     Anchor::MiddleBaseline,
-                    Color::BLACK,
+                    self.ylabel_color,
                 );
             }
             if !self.title.is_empty() {
@@ -1983,25 +2555,30 @@ impl Axes {
             }
             return;
         }
-        if !self.xlabel.is_empty() {
-            let y = r.bottom() + margins.xtick_space + self.label_font_size * 0.95;
-            canvas.rich_text(
-                &self.xlabel,
-                [r.center()[0], y],
-                self.label_font_size,
-                Anchor::MiddleBaseline,
-                Color::BLACK,
-            );
+        if !self.xlabel.is_empty() && !opts.suppress_x {
+            let y = r.bottom() + margins.xtick_space + self.xlabel_pad_px + xlabel_fs * 0.95;
+            canvas.rich_text(&self.xlabel, [r.center()[0], y], xlabel_fs, Anchor::MiddleBaseline, self.xlabel_color);
         }
-        if !self.ylabel.is_empty() {
-            let x = r.left() - margins.ytick_space - self.label_font_size * 0.55;
+        if !self.ylabel.is_empty() && !opts.suppress_y {
+            let x = r.left() - margins.ytick_space - self.ylabel_pad_px - ylabel_fs * 0.55;
             canvas.rich_text_rotated(
                 &self.ylabel,
                 [x, r.center()[1]],
                 -90.0,
-                self.label_font_size,
+                ylabel_fs,
                 Anchor::MiddleBaseline,
-                Color::BLACK,
+                self.ylabel_color,
+            );
+        }
+        if has_twinx && !self.ylabel_twinx.is_empty() {
+            let x = r.right() + margins.twinx_tick_space + ylabel_fs * 1.05;
+            canvas.rich_text_rotated(
+                &self.ylabel_twinx,
+                [x, r.center()[1]],
+                -90.0,
+                ylabel_fs,
+                Anchor::MiddleBaseline,
+                self.ylabel_twinx_color,
             );
         }
         if !self.title.is_empty() {
@@ -2021,6 +2598,16 @@ impl Axes {
     }
 }
 
+/// Optional layout overrides supplied by [`Figure`](crate::Figure) during multi-panel composition.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RenderOptions {
+    pub(crate) min_left_margin: f64,
+    pub(crate) min_bottom_margin: f64,
+    pub(crate) suppress_colorbar: bool,
+    pub(crate) suppress_x: bool,
+    pub(crate) suppress_y: bool,
+}
+
 struct Margins {
     left: f64,
     right: f64,
@@ -2029,7 +2616,11 @@ struct Margins {
     #[allow(dead_code)]
     tick_gap: f64,
     ytick_space: f64,
+    ylabel_space: f64,
     xtick_space: f64,
+    xlabel_space: f64,
+    twinx_tick_space: f64,
+    twinx_space: f64,
     outside_top_y: f64,
     outside_bottom_y: f64,
 }
@@ -2079,38 +2670,49 @@ fn draw_plot_text(canvas: &mut Canvas, map: &DataMap, ann: &PlotText) {
     let max_w = multiline_rich_width(&ann.text, ann.font_size) * 1.08;
     let total_h = line_h * lines.len() as f64;
 
-    if ann.boxed {
-        let pad_x = 5.5;
-        let pad_y = 4.0;
-        let box_w = max_w + 2.0 * pad_x;
-        let box_h = total_h + 2.0 * pad_y;
-        let bx = match ann.anchor {
-            Anchor::StartBaseline | Anchor::StartTop | Anchor::StartBottom => pos[0],
-            Anchor::MiddleBaseline | Anchor::MiddleTop | Anchor::MiddleBottom => pos[0] - box_w * 0.5,
-            Anchor::EndBaseline | Anchor::EndTop | Anchor::EndBottom => pos[0] - box_w,
-        };
-        let by = match ann.anchor {
-            Anchor::StartTop | Anchor::MiddleTop | Anchor::EndTop => pos[1],
-            Anchor::StartBottom | Anchor::MiddleBottom | Anchor::EndBottom => pos[1] - box_h,
-            Anchor::StartBaseline | Anchor::MiddleBaseline | Anchor::EndBaseline => pos[1] - box_h * 0.5,
-        };
-        canvas.rounded_rect(bx, by, box_w, box_h, 3.0, &ann.box_border, Some(ann.box_fill));
-        let cx = bx + box_w * 0.5;
-        let cy = by + box_h * 0.5;
-        draw_multiline_rich(canvas, &ann.text, [cx, cy], ann.font_size, Anchor::MiddleBaseline, ann.color, true);
+    let draw_inner = |c: &mut Canvas| {
+        if ann.boxed {
+            let pad_x = ann.box_pad_x;
+            let pad_y = ann.box_pad_y;
+            let box_w = max_w + 2.0 * pad_x;
+            let box_h = total_h + 2.0 * pad_y;
+            let bx = match ann.anchor {
+                Anchor::StartBaseline | Anchor::StartTop | Anchor::StartBottom => pos[0],
+                Anchor::MiddleBaseline | Anchor::MiddleTop | Anchor::MiddleBottom => pos[0] - box_w * 0.5,
+                Anchor::EndBaseline | Anchor::EndTop | Anchor::EndBottom => pos[0] - box_w,
+            };
+            let by = match ann.anchor {
+                Anchor::StartTop | Anchor::MiddleTop | Anchor::EndTop => pos[1],
+                Anchor::StartBottom | Anchor::MiddleBottom | Anchor::EndBottom => pos[1] - box_h,
+                Anchor::StartBaseline | Anchor::MiddleBaseline | Anchor::EndBaseline => pos[1] - box_h * 0.5,
+            };
+            if ann.box_radius <= 0.0 {
+                c.rect(bx, by, box_w, box_h, &ann.box_border, Some(ann.box_fill));
+            } else {
+                c.rounded_rect(bx, by, box_w, box_h, ann.box_radius, &ann.box_border, Some(ann.box_fill));
+            }
+            let cx = bx + box_w * 0.5;
+            let cy = by + box_h * 0.5;
+            draw_multiline_rich(c, &ann.text, [cx, cy], ann.font_size, Anchor::MiddleBaseline, ann.color, true);
+        } else {
+            let center_v = matches!(ann.anchor, Anchor::StartBaseline | Anchor::MiddleBaseline | Anchor::EndBaseline);
+            let y_ref = match ann.anchor {
+                Anchor::StartTop | Anchor::MiddleTop | Anchor::EndTop => pos[1] + ann.font_size * 0.82,
+                Anchor::StartBottom | Anchor::MiddleBottom | Anchor::EndBottom => pos[1] - total_h + line_h * 0.8,
+                _ => pos[1],
+            };
+            let horiz_anchor = match ann.anchor {
+                Anchor::StartBaseline | Anchor::StartTop | Anchor::StartBottom => Anchor::StartBaseline,
+                Anchor::EndBaseline | Anchor::EndTop | Anchor::EndBottom => Anchor::EndBaseline,
+                _ => Anchor::MiddleBaseline,
+            };
+            draw_multiline_rich(c, &ann.text, [pos[0], y_ref], ann.font_size, horiz_anchor, ann.color, center_v);
+        }
+    };
+    if ann.rotation != 0.0 {
+        canvas.group(Some(Transform::rotate(ann.rotation, pos[0], pos[1])), None, draw_inner);
     } else {
-        let center_v = matches!(ann.anchor, Anchor::StartBaseline | Anchor::MiddleBaseline | Anchor::EndBaseline);
-        let y_ref = match ann.anchor {
-            Anchor::StartTop | Anchor::MiddleTop | Anchor::EndTop => pos[1] + ann.font_size * 0.82,
-            Anchor::StartBottom | Anchor::MiddleBottom | Anchor::EndBottom => pos[1] - total_h + line_h * 0.8,
-            _ => pos[1],
-        };
-        let horiz_anchor = match ann.anchor {
-            Anchor::StartBaseline | Anchor::StartTop | Anchor::StartBottom => Anchor::StartBaseline,
-            Anchor::EndBaseline | Anchor::EndTop | Anchor::EndBottom => Anchor::EndBaseline,
-            _ => Anchor::MiddleBaseline,
-        };
-        draw_multiline_rich(canvas, &ann.text, [pos[0], y_ref], ann.font_size, horiz_anchor, ann.color, center_v);
+        draw_inner(canvas);
     }
 }
 

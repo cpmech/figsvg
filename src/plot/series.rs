@@ -24,6 +24,7 @@ pub struct LinePlot {
     pub(crate) marker_edge_color: Option<Color>,
     pub(crate) marker_edge_width: f64,
     pub(crate) clip: bool,
+    pub(crate) twinx: bool,
 }
 
 impl LinePlot {
@@ -46,6 +47,7 @@ impl LinePlot {
             marker_edge_color: None,
             marker_edge_width: MEDIUM_PX,
             clip: true,
+            twinx: false,
         }
     }
 
@@ -179,6 +181,12 @@ impl LinePlot {
     /// Disables clipping to the axes frame when `true` (useful for markers on the boundary).
     pub fn stop_clip(&mut self, flag: bool) -> &mut Self {
         self.clip = !flag;
+        self
+    }
+
+    /// Associates this series with the secondary (right-hand) y-axis when `true`.
+    pub fn twinx(&mut self, flag: bool) -> &mut Self {
+        self.twinx = flag;
         self
     }
 

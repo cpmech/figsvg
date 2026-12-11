@@ -10,6 +10,7 @@ use std::path::Path;
 use crate::plot::axes::Axes;
 use crate::plot::bar::BarLabelPos;
 use crate::plot::colormap::Colormap;
+use crate::plot::contour::ColorbarPos;
 use crate::plot::figure::Figure;
 use crate::plot::hist::HistStyle;
 use crate::plot::legend::LegendPos;
@@ -99,8 +100,27 @@ pub fn render_json_with_base(json_text: &str, base_dir: Option<&Path>) -> Result
     if let Some(title) = obj_str(obj, "title") {
         fig.title(title);
     }
+    if let Some(tfs) = obj_f64(obj, "title_font_size") {
+        fig.title_font_size(tfs);
+    }
+    if let Some(tx) = obj_f64(obj, "title_x") {
+        fig.title_x(tx);
+    }
     if let Some(pl) = obj_bool(obj, "panel_letters") {
         fig.panel_letters(pl);
+    }
+    if let Some(al) = obj_bool(obj, "align_labels") {
+        fig.align_labels(al);
+    }
+    if let Some(sx) = obj_bool(obj, "share_x") {
+        fig.share_x(sx);
+    }
+    if let Some(sy) = obj_bool(obj, "share_y") {
+        fig.share_y(sy);
+    }
+    if let Some(scb) = obj_str(obj, "shared_colorbar") {
+        let pos = ColorbarPos::parse(scb).map_err(|e| format!("shared_colorbar `{scb}`: {e}"))?;
+        fig.shared_colorbar(pos);
     }
     if let Some(gaps) = obj.get("gaps").and_then(JsonValue::as_arr) {
         if gaps.len() == 2 {
@@ -151,6 +171,45 @@ fn apply_axes_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir: O
     }
     if let Some(yl) = obj_str(obj, "ylabel") {
         ax.ylabel(yl);
+    }
+    if let Some(c) = obj_str(obj, "xlabel_color") {
+        ax.xlabel_color(Color::parse(c).map_err(|e| format!("xlabel_color `{c}`: {e}"))?);
+    }
+    if let Some(c) = obj_str(obj, "ylabel_color") {
+        ax.ylabel_color(Color::parse(c).map_err(|e| format!("ylabel_color `{c}`: {e}"))?);
+    }
+    if let Some(p) = obj_f64(obj, "xlabel_pad") {
+        ax.xlabel_pad(p);
+    }
+    if let Some(p) = obj_f64(obj, "ylabel_pad") {
+        ax.ylabel_pad(p);
+    }
+    if let Some(yl2) = obj_str(obj, "ylabel_twinx") {
+        ax.ylabel_twinx(yl2);
+    }
+    if let Some(c) = obj_str(obj, "ylabel_twinx_color") {
+        ax.ylabel_twinx_color(Color::parse(c).map_err(|e| format!("ylabel_twinx_color `{c}`: {e}"))?);
+    }
+    if let Some(lim) = obj_f64_pair(obj, "ylim_twinx") {
+        ax.ylim_twinx(lim[0], lim[1]);
+    }
+    if let Some(v) = obj_bool(obj, "log_y_twinx") {
+        ax.log_y_twinx(v);
+    }
+    if let Some(v) = obj_bool(obj, "invert_y_twinx") {
+        ax.invert_y_twinx(v);
+    }
+    if let Some(r) = obj_f64(obj, "ticks_x_rotation") {
+        ax.ticks_x_rotation(r);
+    }
+    if let Some(r) = obj_f64(obj, "ticks_y_rotation") {
+        ax.ticks_y_rotation(r);
+    }
+    if let Some(v) = obj_bool(obj, "hide_xticks") {
+        ax.hide_xticks(v);
+    }
+    if let Some(v) = obj_bool(obj, "hide_yticks") {
+        ax.hide_yticks(v);
     }
     if let Some(lim) = obj_f64_pair(obj, "xlim") {
         ax.xlim(lim[0], lim[1]);
@@ -258,6 +317,9 @@ fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir:
             }
             if let Some(sc) = obj_bool(obj, "stop_clip") {
                 lp.stop_clip(sc);
+            }
+            if let Some(tw) = obj_bool(obj, "twinx") {
+                lp.twinx(tw);
             }
         }
         "fill_between" => {
@@ -406,6 +468,10 @@ fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir:
             if let Some(cm) = obj_str(obj, "colormap") {
                 cp.colormap(Colormap::parse(cm).map_err(|e| format!("colormap `{cm}`: {e}"))?);
             }
+            if let Some(cs) = obj_str_vec(obj, "colors") {
+                let parsed: Result<Vec<Color>, _> = cs.iter().map(|s| Color::parse(s)).collect();
+                cp.colors(&parsed.map_err(|e| format!("colors: {e}"))?);
+            }
             if let Some(f) = obj_bool(obj, "filled") {
                 cp.filled(f);
             }
@@ -418,8 +484,20 @@ fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir:
             if let Some(lc) = obj_str(obj, "line_color") {
                 cp.line_color(Color::parse(lc).map_err(|e| format!("line_color `{lc}`: {e}"))?);
             }
+            if let Some(ls) = obj_str(obj, "line_style") {
+                cp.line_style(LineStyle::parse(ls).map_err(|e| format!("line_style `{ls}`: {e}"))?);
+            }
+            if let Some(lw) = obj_f64(obj, "line_width") {
+                cp.line_width(lw);
+            }
+            if let Some(la) = obj_f64(obj, "line_alpha") {
+                cp.line_alpha(la);
+            }
             if let Some(il) = obj_bool(obj, "inline_labels") {
                 cp.inline_labels(il);
+            }
+            if let Some(lfs) = obj_f64(obj, "label_font_size") {
+                cp.label_font_size(lfs);
             }
             if let Some(sel) = obj_f64(obj, "selected_level") {
                 cp.selected_level(sel);
@@ -432,8 +510,17 @@ fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir:
             if let Some(cb) = obj_bool(obj, "colorbar") {
                 cp.colorbar(cb);
             }
+            if let Some(cbp) = obj_str(obj, "colorbar_pos") {
+                cp.colorbar_pos(ColorbarPos::parse(cbp).map_err(|e| format!("colorbar_pos `{cbp}`: {e}"))?);
+            }
             if let Some(cbl) = obj_str(obj, "colorbar_label") {
                 cp.colorbar_label(cbl);
+            }
+            if let Some(cbd) = obj_usize(obj, "colorbar_decimals") {
+                cp.colorbar_decimals(cbd);
+            }
+            if let Some(cbs) = obj_bool(obj, "colorbar_scientific") {
+                cp.colorbar_scientific(cbs);
             }
             if let Some(sm) = obj_bool(obj, "show_mesh") {
                 cp.show_mesh(sm);
@@ -496,6 +583,59 @@ fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir:
             }
             apply_axes_spec(inset.axes_mut(), obj, base_dir)?;
         }
+        "text" => {
+            let x = obj_f64(obj, "x").ok_or_else(|| "text requires `x`".to_string())?;
+            let y = obj_f64(obj, "y").ok_or_else(|| "text requires `y`".to_string())?;
+            let content = obj_str(obj, "text").ok_or_else(|| "text requires `text`".to_string())?;
+            let ann = ax.text(x, y, content);
+            if let Some(fs) = obj_f64(obj, "font_size") {
+                ann.font_size(fs);
+            }
+            if let Some(c) = obj_str(obj, "color") {
+                ann.color(Color::parse(c).map_err(|e| format!("color `{c}`: {e}"))?);
+            }
+            if let Some(rot) = obj_f64(obj, "rotation") {
+                ann.rotation(rot);
+            }
+            if obj_bool(obj, "boxed").unwrap_or(false) {
+                ann.boxed();
+            }
+            if let Some(a) = obj_f64(obj, "box_alpha") {
+                ann.box_alpha(a);
+            }
+            if let Some(r) = obj_f64(obj, "box_radius") {
+                ann.box_radius(r);
+            }
+        }
+        "circle" => {
+            let cx = obj_f64(obj, "cx").ok_or_else(|| "circle requires `cx`".to_string())?;
+            let cy = obj_f64(obj, "cy").ok_or_else(|| "circle requires `cy`".to_string())?;
+            let r = obj_f64(obj, "r").ok_or_else(|| "circle requires `r`".to_string())?;
+            let sh = ax.circle_data([cx, cy], r);
+            apply_shape_style(sh, obj)?;
+        }
+        "rect" => {
+            let x = obj_f64(obj, "x").ok_or_else(|| "rect requires `x`".to_string())?;
+            let y = obj_f64(obj, "y").ok_or_else(|| "rect requires `y`".to_string())?;
+            let w = obj_f64(obj, "width").ok_or_else(|| "rect requires `width`".to_string())?;
+            let h = obj_f64(obj, "height").ok_or_else(|| "rect requires `height`".to_string())?;
+            let sh = ax.rect_data(x, y, w, h);
+            apply_shape_style(sh, obj)?;
+        }
+        "grid_2d" => {
+            let xlim = obj_f64_pair(obj, "xlim").ok_or_else(|| "grid_2d requires `xlim`".to_string())?;
+            let ylim = obj_f64_pair(obj, "ylim").ok_or_else(|| "grid_2d requires `ylim`".to_string())?;
+            let nx = obj_usize(obj, "nx").unwrap_or(4);
+            let ny = obj_usize(obj, "ny").unwrap_or(4);
+            let sh = ax.grid_2d(xlim[0], xlim[1], ylim[0], ylim[1], nx, ny);
+            if let Some(v) = obj_bool(obj, "show_cell_ids") {
+                sh.show_cell_ids(v);
+            }
+            if let Some(v) = obj_bool(obj, "show_node_ids") {
+                sh.show_node_ids(v);
+            }
+            apply_shape_style(sh, obj)?;
+        }
         other => return Err(format!("unknown series type `{other}`")),
     }
     Ok(())
@@ -513,6 +653,27 @@ fn apply_refline_style(rl: &mut crate::plot::series::RefLine, obj: &BTreeMap<Str
     }
     if let Some(st) = obj_str(obj, "style") {
         rl.style(LineStyle::parse(st).map_err(|e| format!("style `{st}`: {e}"))?);
+    }
+    Ok(())
+}
+
+fn apply_shape_style(sh: &mut crate::plot::shapes::DataShape, obj: &BTreeMap<String, JsonValue>) -> Result<(), String> {
+    if let Some(lbl) = obj_str(obj, "label") {
+        sh.label(lbl);
+    }
+    if let Some(c) = obj_str(obj, "color") {
+        sh.color(Color::parse(c).map_err(|e| format!("color `{c}`: {e}"))?);
+    }
+    if let Some(w) = obj_f64(obj, "width") {
+        sh.width(w);
+    }
+    if let Some(st) = obj_str(obj, "style") {
+        sh.style(LineStyle::parse(st).map_err(|e| format!("style `{st}`: {e}"))?);
+    }
+    if let Some(fc) = obj_str(obj, "fill") {
+        let color = Color::parse(fc).map_err(|e| format!("fill `{fc}`: {e}"))?;
+        let alpha = obj_f64(obj, "fill_alpha").unwrap_or(1.0);
+        sh.fill_alpha(color, alpha);
     }
     Ok(())
 }

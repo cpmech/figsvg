@@ -5,7 +5,8 @@ use std::path::Path;
 
 use crate::canvas::{Anchor, Canvas};
 use crate::geom::Rect;
-use crate::plot::axes::Axes;
+use crate::plot::axes::{Axes, RenderOptions};
+use crate::plot::contour::ColorbarPos;
 use crate::style::{Color, PANEL_LETTER_PX};
 
 struct PanelSlot {
@@ -30,7 +31,13 @@ pub struct Figure {
     col_ratios: Vec<f64>,
     panels: Vec<PanelSlot>,
     title: String,
+    title_font_size: f64,
+    title_x: f64,
     panel_letters: bool,
+    align_labels: bool,
+    share_x: bool,
+    share_y: bool,
+    shared_colorbar: Option<ColorbarPos>,
     h_gap_px: f64,
     v_gap_px: f64,
     padding_px: f64,
@@ -50,7 +57,13 @@ impl Figure {
             col_ratios: Vec::new(),
             panels: Vec::new(),
             title: String::new(),
+            title_font_size: PANEL_LETTER_PX + 1.0,
+            title_x: 0.5,
             panel_letters: false,
+            align_labels: false,
+            share_x: false,
+            share_y: false,
+            shared_colorbar: None,
             h_gap_px: 10.0,
             v_gap_px: 10.0,
             padding_px: 6.0,
@@ -146,9 +159,50 @@ impl Figure {
         self
     }
 
+    /// Sets the figure super-title font size in pixels.
+    pub fn title_font_size(&mut self, size_px: f64) -> &mut Self {
+        if size_px.is_finite() && size_px > 0.0 {
+            self.title_font_size = size_px;
+        }
+        self
+    }
+
+    /// Sets the horizontal super-title position as a fraction of figure width in `[0, 1]` (default `0.5`).
+    pub fn title_x(&mut self, frac: f64) -> &mut Self {
+        if frac.is_finite() {
+            self.title_x = frac.clamp(0.0, 1.0);
+        }
+        self
+    }
+
     /// Automatically draws `(a)`, `(b)`, `(c)`, ... at the top-left of each panel when `true`.
     pub fn panel_letters(&mut self, show: bool) -> &mut Self {
         self.panel_letters = show;
+        self
+    }
+
+    /// Synchronizes left margins within each column and bottom margins within each row so
+    /// y-labels and x-labels align cleanly across stacked/side-by-side panels.
+    pub fn align_labels(&mut self, align: bool) -> &mut Self {
+        self.align_labels = align;
+        self
+    }
+
+    /// Hides x-axis tick labels and x-labels on interior (non-bottom) rows in multi-row grids.
+    pub fn share_x(&mut self, share: bool) -> &mut Self {
+        self.share_x = share;
+        self
+    }
+
+    /// Hides y-axis tick labels and y-labels on interior (non-leftmost) columns in multi-column grids.
+    pub fn share_y(&mut self, share: bool) -> &mut Self {
+        self.share_y = share;
+        self
+    }
+
+    /// Replaces per-panel contour colorbars with one shared figure-level colorbar placed at `pos`.
+    pub fn shared_colorbar(&mut self, pos: ColorbarPos) -> &mut Self {
+        self.shared_colorbar = Some(pos);
         self
     }
 
@@ -186,28 +240,44 @@ impl Figure {
         self
     }
 
-    /// Renders all panels, super-title, panel letters, and overlays into `canvas`.
+    /// Renders all panels, super-title, panel letters, shared colorbar, and overlays into `canvas`.
     pub fn render_to(&self, canvas: &mut Canvas) {
         if let Some(bg) = self.background {
             canvas.set_background(Some(bg));
         }
-        let title_size = PANEL_LETTER_PX + 1.0;
+        let title_size = self.title_font_size;
         let title_band = if self.title.is_empty() { 0.0 } else { title_size * 1.6 };
         if !self.title.is_empty() {
             canvas.rich_text(
                 &self.title,
-                [self.width_px * 0.5, self.padding_px + title_size * 0.9],
+                [self.width_px * self.title_x, self.padding_px + title_size * 0.9],
                 title_size,
                 Anchor::MiddleBaseline,
                 Color::BLACK,
             );
         }
 
+        // Reserve figure-level strip when a shared colorbar is requested and a contour is present.
+        let shared_contour = self
+            .shared_colorbar
+            .and_then(|pos| self.panels.iter().find_map(|s| s.axes.primary_colorbar_contour()).map(|c| (pos, c)));
+        let (cb_left, cb_right, cb_top, cb_bottom) = if let Some((pos, contour)) = shared_contour {
+            let sz = contour.colorbar_margin_for(pos);
+            match pos {
+                ColorbarPos::Right => (0.0, sz, 0.0, 0.0),
+                ColorbarPos::Left => (sz, 0.0, 0.0, 0.0),
+                ColorbarPos::Top => (0.0, 0.0, sz, 0.0),
+                ColorbarPos::Bottom => (0.0, 0.0, 0.0, sz),
+            }
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+
         let grid_rect = Rect::new(
-            self.padding_px,
-            self.padding_px + title_band,
-            (self.width_px - 2.0 * self.padding_px).max(1.0),
-            (self.height_px - 2.0 * self.padding_px - title_band).max(1.0),
+            self.padding_px + cb_left,
+            self.padding_px + title_band + cb_top,
+            (self.width_px - 2.0 * self.padding_px - cb_left - cb_right).max(1.0),
+            (self.height_px - 2.0 * self.padding_px - title_band - cb_top - cb_bottom).max(1.0),
         );
 
         let rows = self.rows.max(1);
@@ -219,7 +289,7 @@ impl Figure {
         let col_x = track_offsets(grid_rect.x, &col_w, self.h_gap_px);
         let row_y = track_offsets(grid_rect.y, &row_h, self.v_gap_px);
 
-        for (index, slot) in self.panels.iter().enumerate() {
+        let panel_rect_for = |slot: &PanelSlot| -> (usize, usize, usize, usize, Rect) {
             let c0 = slot.col_range.start.min(cols - 1);
             let c1 = slot.col_range.end.clamp(c0 + 1, cols);
             let r0 = slot.row_range.start.min(rows - 1);
@@ -228,9 +298,40 @@ impl Figure {
             let y = row_y[r0];
             let w: f64 = col_w[c0..c1].iter().sum::<f64>() + self.h_gap_px * (c1 - c0 - 1) as f64;
             let h: f64 = row_h[r0..r1].iter().sum::<f64>() + self.v_gap_px * (r1 - r0 - 1) as f64;
-            let panel_rect = Rect::new(x, y, w, h);
+            (r0, r1, c0, c1, Rect::new(x, y, w, h))
+        };
 
-            slot.axes.render_to(canvas, panel_rect);
+        let suppress_cb = shared_contour.is_some();
+
+        // Optional pass: synchronize column left margins and row bottom margins for aligned labels.
+        let mut col_left = vec![0.0_f64; cols];
+        let mut row_bottom = vec![0.0_f64; rows];
+        if self.align_labels {
+            for slot in &self.panels {
+                let (_r0, r1, c0, _c1, rect) = panel_rect_for(slot);
+                let opts = RenderOptions {
+                    suppress_colorbar: suppress_cb,
+                    suppress_x: self.share_x && r1 < rows,
+                    suppress_y: self.share_y && c0 > 0,
+                    ..RenderOptions::default()
+                };
+                let (ml, mb) = slot.axes.compute_natural_margins(rect, opts);
+                col_left[c0] = col_left[c0].max(ml);
+                row_bottom[r1 - 1] = row_bottom[r1 - 1].max(mb);
+            }
+        }
+
+        for (index, slot) in self.panels.iter().enumerate() {
+            let (_r0, r1, c0, _c1, panel_rect) = panel_rect_for(slot);
+            let opts = RenderOptions {
+                min_left_margin: if self.align_labels { col_left[c0] } else { 0.0 },
+                min_bottom_margin: if self.align_labels { row_bottom[r1 - 1] } else { 0.0 },
+                suppress_colorbar: suppress_cb,
+                suppress_x: self.share_x && r1 < rows,
+                suppress_y: self.share_y && c0 > 0,
+            };
+
+            slot.axes.render_to_with_options(canvas, panel_rect, opts);
 
             if self.panel_letters {
                 let letter = panel_letter(index);
@@ -242,6 +343,30 @@ impl Figure {
                     Color::BLACK,
                 );
             }
+        }
+
+        if let Some((pos, contour)) = shared_contour {
+            let anchor = match pos {
+                ColorbarPos::Right | ColorbarPos::Left => {
+                    let inset_y = (grid_rect.height * 0.08).min(24.0);
+                    Rect::new(
+                        grid_rect.x,
+                        grid_rect.y + inset_y,
+                        grid_rect.width,
+                        (grid_rect.height - 2.0 * inset_y).max(20.0),
+                    )
+                }
+                ColorbarPos::Bottom | ColorbarPos::Top => {
+                    let inset_x = (grid_rect.width * 0.12).min(48.0);
+                    Rect::new(
+                        grid_rect.x + inset_x,
+                        grid_rect.y,
+                        (grid_rect.width - 2.0 * inset_x).max(40.0),
+                        grid_rect.height,
+                    )
+                }
+            };
+            contour.render_colorbar_at(canvas, anchor, pos, 0.0);
         }
 
         for overlay in &self.overlays {

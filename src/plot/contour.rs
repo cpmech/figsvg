@@ -11,7 +11,38 @@ use crate::geom::{Pt, Rect};
 use crate::math::estimate_rich_width;
 use crate::plot::axes::DataMap;
 use crate::plot::colormap::Colormap;
-use crate::style::{Color, LineStyle, Stroke, CURVE_PX, GRAY_MID, HAIRLINE_PX, LABEL_PX, MEDIUM_PX, TICK_PX};
+use crate::style::{Color, LineStyle, StrError, Stroke, CURVE_PX, GRAY_MID, HAIRLINE_PX, LABEL_PX, MEDIUM_PX, TICK_PX};
+
+/// Placement of a [`ContourPlot`] or shared [`Figure`](crate::Figure) colorbar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorbarPos {
+    /// Vertical colorbar to the right of the plot (default).
+    #[default]
+    Right,
+    /// Horizontal colorbar below the plot.
+    Bottom,
+    /// Horizontal colorbar above the plot.
+    Top,
+    /// Vertical colorbar to the left of the plot.
+    Left,
+}
+
+impl ColorbarPos {
+    /// Parses a colorbar position name (`"right"`, `"bottom"`, `"top"`, `"left"`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a static message if the position name is unknown.
+    pub fn parse(spec: &str) -> Result<Self, StrError> {
+        match spec.trim().to_ascii_lowercase().as_str() {
+            "right" => Ok(Self::Right),
+            "bottom" => Ok(Self::Bottom),
+            "top" => Ok(Self::Top),
+            "left" => Ok(Self::Left),
+            _ => Err("unknown colorbar position"),
+        }
+    }
+}
 
 /// Source scalar field geometry for a [`ContourPlot`].
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +66,7 @@ pub struct ContourPlot {
     pub(crate) levels: Vec<f64>,
     pub(crate) num_levels: usize,
     pub(crate) colormap: Colormap,
+    pub(crate) colors: Vec<Color>,
     pub(crate) filled: bool,
     pub(crate) fill_alpha: f64,
     pub(crate) lines: bool,
@@ -44,7 +76,10 @@ pub struct ContourPlot {
     pub(crate) selected_level: Option<f64>,
     pub(crate) selected_stroke: Stroke,
     pub(crate) colorbar: bool,
+    pub(crate) colorbar_pos: ColorbarPos,
     pub(crate) colorbar_label: String,
+    pub(crate) colorbar_decimals: Option<usize>,
+    pub(crate) colorbar_scientific: bool,
     pub(crate) show_mesh: bool,
     pub(crate) mesh_stroke: Stroke,
 }
@@ -75,6 +110,7 @@ impl ContourPlot {
             levels: Vec::new(),
             num_levels: 10,
             colormap: Colormap::CoolWarm,
+            colors: Vec::new(),
             filled: true,
             fill_alpha: 1.0,
             lines: true,
@@ -84,7 +120,10 @@ impl ContourPlot {
             selected_level: None,
             selected_stroke: Stroke::curve(Color::BLACK).with_width(CURVE_PX),
             colorbar: true,
+            colorbar_pos: ColorbarPos::Right,
             colorbar_label: String::new(),
+            colorbar_decimals: None,
+            colorbar_scientific: false,
             show_mesh: false,
             mesh_stroke: Stroke::hairline().with_color(GRAY_MID).with_width(0.45),
         }
@@ -105,6 +144,12 @@ impl ContourPlot {
     /// Sets the colormap used for filled bands and colorbar.
     pub fn colormap(&mut self, cmap: Colormap) -> &mut Self {
         self.colormap = cmap;
+        self
+    }
+
+    /// Sets explicit discrete band colors (overrides `colormap` when non-empty).
+    pub fn colors(&mut self, colors: &[Color]) -> &mut Self {
+        self.colors = colors.to_vec();
         self
     }
 
@@ -140,9 +185,37 @@ impl ContourPlot {
         self
     }
 
+    /// Sets the dash style of regular iso-contour lines.
+    pub fn line_style(&mut self, style: LineStyle) -> &mut Self {
+        self.line_stroke = self.line_stroke.with_style(style);
+        self
+    }
+
+    /// Sets the width of regular iso-contour lines in pixels.
+    pub fn line_width(&mut self, width_px: f64) -> &mut Self {
+        if width_px.is_finite() && width_px >= 0.0 {
+            self.line_stroke = self.line_stroke.with_width(width_px);
+        }
+        self
+    }
+
+    /// Sets the opacity of regular iso-contour lines in `[0, 1]`.
+    pub fn line_alpha(&mut self, alpha: f64) -> &mut Self {
+        self.line_stroke = self.line_stroke.with_opacity(alpha);
+        self
+    }
+
     /// Enables or disables inline level labels along contour lines (default `false`).
     pub fn inline_labels(&mut self, flag: bool) -> &mut Self {
         self.inline_labels = flag;
+        self
+    }
+
+    /// Sets the font size in pixels for inline contour labels (default `8.0`).
+    pub fn label_font_size(&mut self, size_px: f64) -> &mut Self {
+        if size_px.is_finite() && size_px > 0.0 {
+            self.label_font_size = size_px;
+        }
         self
     }
 
@@ -173,6 +246,24 @@ impl ContourPlot {
     /// Sets the label drawn beside the colorbar (supports inline `$...$` math).
     pub fn colorbar_label(&mut self, label: &str) -> &mut Self {
         self.colorbar_label = label.to_string();
+        self
+    }
+
+    /// Sets the placement of the colorbar (`Right`, `Bottom`, `Top`, `Left`).
+    pub fn colorbar_pos(&mut self, pos: ColorbarPos) -> &mut Self {
+        self.colorbar_pos = pos;
+        self
+    }
+
+    /// Fixes the number of decimal places shown on colorbar tick labels.
+    pub fn colorbar_decimals(&mut self, decimals: usize) -> &mut Self {
+        self.colorbar_decimals = Some(decimals.min(6));
+        self
+    }
+
+    /// Formats colorbar tick labels in scientific notation (e.g. `1.2 × 10^{-3}`) when `true`.
+    pub fn colorbar_scientific(&mut self, flag: bool) -> &mut Self {
+        self.colorbar_scientific = flag;
         self
     }
 
@@ -221,19 +312,69 @@ impl ContourPlot {
         self.colorbar && self.filled
     }
 
-    /// Estimates the right-margin pixel width required for the colorbar, ticks, and label.
+    /// Estimates the margin pixel width/height required for the colorbar, ticks, and label.
     pub(crate) fn colorbar_margin_px(&self) -> f64 {
+        self.colorbar_margin_for(self.colorbar_pos)
+    }
+
+    /// Estimates the margin pixel size required for a colorbar placed at `pos`.
+    pub(crate) fn colorbar_margin_for(&self, pos: ColorbarPos) -> f64 {
         if !self.wants_colorbar() {
             return 0.0;
         }
-        let levels = self.resolved_levels();
-        let max_tick_w = levels
-            .iter()
-            .map(|&v| estimate_rich_width(&format_level(v), TICK_PX))
-            .fold(18.0_f64, f64::max);
-        let label_w = if self.colorbar_label.is_empty() { 0.0 } else { LABEL_PX * 1.45 + 4.0 };
-        // gap (7) + bar (9.5) + tick (3.5) + gap (3) + ticks + label
-        7.0 + 9.5 + 6.5 + max_tick_w + label_w
+        match pos {
+            ColorbarPos::Right | ColorbarPos::Left => {
+                let levels = self.resolved_levels();
+                let max_tick_w = levels
+                    .iter()
+                    .map(|&v| estimate_rich_width(&self.format_cb_level(v), TICK_PX))
+                    .fold(18.0_f64, f64::max);
+                let label_w = if self.colorbar_label.is_empty() { 0.0 } else { LABEL_PX * 1.45 + 4.0 };
+                // gap (7) + bar (9.5) + tick (3.5) + gap (3) + ticks + label
+                7.0 + 9.5 + 6.5 + max_tick_w + label_w
+            }
+            ColorbarPos::Bottom | ColorbarPos::Top => {
+                let label_h = if self.colorbar_label.is_empty() { 0.0 } else { LABEL_PX * 1.35 + 3.0 };
+                // gap (8) + bar (9.5) + tick (3.5) + tick labels + label
+                8.0 + 9.5 + 3.5 + TICK_PX * 1.35 + label_h
+            }
+        }
+    }
+
+    /// Resolves the fill color of iso-band `band` out of `n_bands`.
+    fn band_color(&self, band: usize, n_bands: usize) -> Color {
+        if !self.colors.is_empty() {
+            self.colors[band % self.colors.len()]
+        } else {
+            let t = (band as f64 + 0.5) / n_bands as f64;
+            self.colormap.sample(t)
+        }
+    }
+
+    /// Formats a colorbar tick value honoring `colorbar_scientific` and `colorbar_decimals`.
+    fn format_cb_level(&self, v: f64) -> String {
+        let clean = if v.abs() < 1e-12 { 0.0 } else { v };
+        if self.colorbar_scientific {
+            if clean == 0.0 {
+                return "0".to_string();
+            }
+            let neg = clean < 0.0;
+            let abs_v = clean.abs();
+            let exp = abs_v.log10().floor() as i32;
+            let mantissa = abs_v / 10.0_f64.powi(exp);
+            let dec = self.colorbar_decimals.unwrap_or(1);
+            let sign = if neg { "−" } else { "" };
+            return format!("${sign}{mantissa:.dec$}\\times 10^{{{exp}}}$");
+        }
+        if let Some(d) = self.colorbar_decimals {
+            if clean < 0.0 {
+                format!("−{:.d$}", clean.abs())
+            } else {
+                format!("{clean:.d$}")
+            }
+        } else {
+            format_level(v)
+        }
     }
 
     /// Resolves sorted, strictly increasing contour levels.
@@ -349,8 +490,7 @@ impl ContourPlot {
             for band in 0..n_bands {
                 let lo = levels[band];
                 let hi = levels[band + 1];
-                let t = (band as f64 + 0.5) / n_bands as f64;
-                let color = self.colormap.sample(t);
+                let color = self.band_color(band, n_bands);
                 let fill = Some(color.fill_alpha(self.fill_alpha));
                 // A subtle matching micro-stroke eliminates SVG anti-aliasing seams between adjacent cells.
                 let seam = Stroke::hairline().with_color(color).with_width(0.35).with_opacity(self.fill_alpha);
@@ -473,8 +613,8 @@ impl ContourPlot {
         }
     }
 
-    /// Draws the vertical colorbar to the right of `plot_rect`.
-    pub(crate) fn render_colorbar(&self, canvas: &mut Canvas, plot_rect: Rect) {
+    /// Draws the colorbar adjacent to `anchor_rect` at `pos` with extra `offset_px` separation.
+    pub(crate) fn render_colorbar_at(&self, canvas: &mut Canvas, anchor_rect: Rect, pos: ColorbarPos, offset_px: f64) {
         if !self.wants_colorbar() {
             return;
         }
@@ -482,74 +622,189 @@ impl ContourPlot {
         if levels.len() < 2 {
             return;
         }
-        let bar_x = plot_rect.right() + 7.0;
-        let bar_w = 9.5;
-        let bar_y = plot_rect.top();
-        let bar_h = plot_rect.height;
         let n_bands = levels.len() - 1;
-        let band_h = bar_h / n_bands as f64;
-
-        for i in 0..n_bands {
-            let t = (i as f64 + 0.5) / n_bands as f64;
-            let color = self.colormap.sample(t);
-            let y_top = bar_y + bar_h - (i + 1) as f64 * band_h;
-            canvas.rect(
-                bar_x,
-                y_top,
-                bar_w,
-                band_h + 0.3,
-                &Stroke::none(),
-                Some(color.fill_alpha(self.fill_alpha)),
-            );
-        }
-
-        // Crisp colorbar frame.
-        canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::medium().with_width(MEDIUM_PX), None);
-
-        // Select evenly spaced level ticks so colorbar labels never collide vertically.
-        let max_ticks = ((bar_h / 20.0).floor() as usize).clamp(2, levels.len());
-        let stride = (levels.len().saturating_sub(1)).div_ceil(max_ticks.saturating_sub(1).max(1)).max(1);
         let tick_stroke = Stroke::hairline().with_width(HAIRLINE_PX * 1.3);
-        let mut max_tick_w = 0.0_f64;
-        let mut last_tick_py: Option<f64> = None;
 
-        for (i, &lv) in levels.iter().enumerate() {
-            let is_top = i == levels.len() - 1;
-            if i != 0 && i % stride != 0 {
-                if !is_top {
-                    continue;
+        match pos {
+            ColorbarPos::Right => {
+                let bar_x = anchor_rect.right() + 7.0 + offset_px;
+                let bar_w = 9.5;
+                let bar_y = anchor_rect.top();
+                let bar_h = anchor_rect.height;
+                let band_h = bar_h / n_bands as f64;
+
+                for i in 0..n_bands {
+                    let color = self.band_color(i, n_bands);
+                    let y_top = bar_y + bar_h - (i + 1) as f64 * band_h;
+                    canvas.rect(
+                        bar_x,
+                        y_top,
+                        bar_w,
+                        band_h + 0.3,
+                        &Stroke::none(),
+                        Some(color.fill_alpha(self.fill_alpha)),
+                    );
                 }
-                let frac = i as f64 / (levels.len() - 1) as f64;
-                let py = bar_y + bar_h * (1.0 - frac);
-                if last_tick_py.is_some_and(|prev| (prev - py).abs() < 15.0) {
-                    continue;
+                canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::medium().with_width(MEDIUM_PX), None);
+
+                let max_ticks = ((bar_h / 20.0).floor() as usize).clamp(2, levels.len());
+                let stride = (levels.len().saturating_sub(1)).div_ceil(max_ticks.saturating_sub(1).max(1)).max(1);
+                let mut max_tick_w = 0.0_f64;
+                let mut last_tick_py: Option<f64> = None;
+
+                for (i, &lv) in levels.iter().enumerate() {
+                    let is_top = i == levels.len() - 1;
+                    if i != 0 && i % stride != 0 {
+                        if !is_top {
+                            continue;
+                        }
+                        let frac = i as f64 / (levels.len() - 1) as f64;
+                        let py = bar_y + bar_h * (1.0 - frac);
+                        if last_tick_py.is_some_and(|prev| (prev - py).abs() < 15.0) {
+                            continue;
+                        }
+                    }
+                    let frac = i as f64 / (levels.len() - 1) as f64;
+                    let py = bar_y + bar_h * (1.0 - frac);
+                    last_tick_py = Some(py);
+                    canvas.line([bar_x + bar_w, py], [bar_x + bar_w + 3.5, py], &tick_stroke);
+                    let lbl = self.format_cb_level(lv);
+                    max_tick_w = max_tick_w.max(estimate_rich_width(&lbl, TICK_PX));
+                    canvas.rich_text(
+                        &lbl,
+                        [bar_x + bar_w + 6.0, py + TICK_PX * 0.30],
+                        TICK_PX,
+                        Anchor::StartBaseline,
+                        Color::BLACK,
+                    );
+                }
+
+                if !self.colorbar_label.is_empty() {
+                    let lx = bar_x + bar_w + 6.0 + max_tick_w + LABEL_PX * 1.1;
+                    canvas.rich_text_rotated(
+                        &self.colorbar_label,
+                        [lx, bar_y + bar_h * 0.5],
+                        -90.0,
+                        LABEL_PX,
+                        Anchor::MiddleBaseline,
+                        Color::BLACK,
+                    );
                 }
             }
-            let frac = i as f64 / (levels.len() - 1) as f64;
-            let py = bar_y + bar_h * (1.0 - frac);
-            last_tick_py = Some(py);
-            canvas.line([bar_x + bar_w, py], [bar_x + bar_w + 3.5, py], &tick_stroke);
-            let lbl = format_level(lv);
-            max_tick_w = max_tick_w.max(estimate_rich_width(&lbl, TICK_PX));
-            canvas.rich_text(
-                &lbl,
-                [bar_x + bar_w + 6.0, py + TICK_PX * 0.30],
-                TICK_PX,
-                Anchor::StartBaseline,
-                Color::BLACK,
-            );
-        }
+            ColorbarPos::Left => {
+                let bar_w = 9.5;
+                let bar_x = anchor_rect.left() - 7.0 - offset_px - bar_w;
+                let bar_y = anchor_rect.top();
+                let bar_h = anchor_rect.height;
+                let band_h = bar_h / n_bands as f64;
 
-        if !self.colorbar_label.is_empty() {
-            let lx = bar_x + bar_w + 6.0 + max_tick_w + LABEL_PX * 1.1;
-            canvas.rich_text_rotated(
-                &self.colorbar_label,
-                [lx, bar_y + bar_h * 0.5],
-                -90.0,
-                LABEL_PX,
-                Anchor::MiddleBaseline,
-                Color::BLACK,
-            );
+                for i in 0..n_bands {
+                    let color = self.band_color(i, n_bands);
+                    let y_top = bar_y + bar_h - (i + 1) as f64 * band_h;
+                    canvas.rect(
+                        bar_x,
+                        y_top,
+                        bar_w,
+                        band_h + 0.3,
+                        &Stroke::none(),
+                        Some(color.fill_alpha(self.fill_alpha)),
+                    );
+                }
+                canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::medium().with_width(MEDIUM_PX), None);
+
+                let max_ticks = ((bar_h / 20.0).floor() as usize).clamp(2, levels.len());
+                let stride = (levels.len().saturating_sub(1)).div_ceil(max_ticks.saturating_sub(1).max(1)).max(1);
+                let mut max_tick_w = 0.0_f64;
+
+                for (i, &lv) in levels.iter().enumerate() {
+                    if i != 0 && i % stride != 0 && i != levels.len() - 1 {
+                        continue;
+                    }
+                    let frac = i as f64 / (levels.len() - 1) as f64;
+                    let py = bar_y + bar_h * (1.0 - frac);
+                    canvas.line([bar_x, py], [bar_x - 3.5, py], &tick_stroke);
+                    let lbl = self.format_cb_level(lv);
+                    max_tick_w = max_tick_w.max(estimate_rich_width(&lbl, TICK_PX));
+                    canvas.rich_text(&lbl, [bar_x - 6.0, py + TICK_PX * 0.30], TICK_PX, Anchor::EndBaseline, Color::BLACK);
+                }
+
+                if !self.colorbar_label.is_empty() {
+                    let lx = bar_x - 6.0 - max_tick_w - LABEL_PX * 0.65;
+                    canvas.rich_text_rotated(
+                        &self.colorbar_label,
+                        [lx, bar_y + bar_h * 0.5],
+                        -90.0,
+                        LABEL_PX,
+                        Anchor::MiddleBaseline,
+                        Color::BLACK,
+                    );
+                }
+            }
+            ColorbarPos::Bottom | ColorbarPos::Top => {
+                let bar_h = 9.5;
+                let bar_x = anchor_rect.left();
+                let bar_w = anchor_rect.width;
+                let is_bottom = pos == ColorbarPos::Bottom;
+                let bar_y = if is_bottom {
+                    anchor_rect.bottom() + 8.0 + offset_px
+                } else {
+                    anchor_rect.top() - 8.0 - offset_px - bar_h
+                };
+                let band_w = bar_w / n_bands as f64;
+
+                for i in 0..n_bands {
+                    let color = self.band_color(i, n_bands);
+                    let x_left = bar_x + i as f64 * band_w;
+                    canvas.rect(
+                        x_left,
+                        bar_y,
+                        band_w + 0.3,
+                        bar_h,
+                        &Stroke::none(),
+                        Some(color.fill_alpha(self.fill_alpha)),
+                    );
+                }
+                canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::medium().with_width(MEDIUM_PX), None);
+
+                let max_ticks = ((bar_w / 42.0).floor() as usize).clamp(2, levels.len());
+                let stride = (levels.len().saturating_sub(1)).div_ceil(max_ticks.saturating_sub(1).max(1)).max(1);
+                for (i, &lv) in levels.iter().enumerate() {
+                    if i != 0 && i % stride != 0 && i != levels.len() - 1 {
+                        continue;
+                    }
+                    let frac = i as f64 / (levels.len() - 1) as f64;
+                    let px = bar_x + bar_w * frac;
+                    let lbl = self.format_cb_level(lv);
+                    if is_bottom {
+                        canvas.line([px, bar_y + bar_h], [px, bar_y + bar_h + 3.5], &tick_stroke);
+                        canvas.rich_text(
+                            &lbl,
+                            [px, bar_y + bar_h + 3.5 + TICK_PX * 1.02],
+                            TICK_PX,
+                            Anchor::MiddleBaseline,
+                            Color::BLACK,
+                        );
+                    } else {
+                        canvas.line([px, bar_y], [px, bar_y - 3.5], &tick_stroke);
+                        canvas.rich_text(&lbl, [px, bar_y - 5.5], TICK_PX, Anchor::MiddleBaseline, Color::BLACK);
+                    }
+                }
+
+                if !self.colorbar_label.is_empty() {
+                    let ly = if is_bottom {
+                        bar_y + bar_h + 3.5 + TICK_PX * 1.35 + LABEL_PX * 0.95
+                    } else {
+                        bar_y - 6.0 - TICK_PX * 1.15 - LABEL_PX * 0.35
+                    };
+                    canvas.rich_text(
+                        &self.colorbar_label,
+                        [bar_x + bar_w * 0.5, ly],
+                        LABEL_PX,
+                        Anchor::MiddleBaseline,
+                        Color::BLACK,
+                    );
+                }
+            }
         }
     }
 }
@@ -849,7 +1104,7 @@ mod tests {
         assert!(no_cb.xy_bounds().is_none());
         assert_eq!(no_cb.colorbar_margin_px(), 0.0);
         let mut canvas = Canvas::new(120.0, 120.0);
-        no_cb.render_colorbar(&mut canvas, Rect::new(10.0, 10.0, 80.0, 80.0));
+        no_cb.render_colorbar_at(&mut canvas, Rect::new(10.0, 10.0, 80.0, 80.0), ColorbarPos::Right, 0.0);
 
         let v = Vert { x: 1.0, y: 2.0, z: 3.0 };
         assert_eq!(interp_vert(v, v, 0.0, 0.0).x, 1.0);
