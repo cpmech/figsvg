@@ -2667,7 +2667,7 @@ fn draw_plot_text(canvas: &mut Canvas, map: &DataMap, ann: &PlotText) {
         return;
     }
     let line_h = ann.font_size * 1.28;
-    let max_w = multiline_rich_width(&ann.text, ann.font_size) * 1.08;
+    let max_w = multiline_rich_width(&ann.text, ann.font_size) * 1.20;
     let total_h = line_h * lines.len() as f64;
 
     let draw_inner = |c: &mut Canvas| {
