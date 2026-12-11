@@ -1189,6 +1189,16 @@ impl Axes {
         self.ymin.is_some() || self.ymax.is_some()
     }
 
+    /// Returns the coordinate scale used by the x-axis.
+    pub(crate) fn x_scale(&self) -> Scale {
+        self.x_scale
+    }
+
+    /// Returns the coordinate scale used by the y-axis.
+    pub(crate) fn y_scale(&self) -> Scale {
+        self.y_scale
+    }
+
     fn resolved_xtick_font(&self) -> f64 {
         self.tick_font_size_x.unwrap_or(self.tick_font_size)
     }
@@ -1213,13 +1223,13 @@ impl Axes {
         let entries = self.collect_legend_entries();
         let (mut xmin, mut xmax, mut ymin, mut ymax) = self.resolve_bounds();
         if let Some((sx0, sx1)) = opts.shared_xlim {
-            if !self.has_explicit_xlim() && sx0.is_finite() && sx1.is_finite() && sx1 > sx0 {
+            if sx0.is_finite() && sx1.is_finite() && sx1 > sx0 {
                 xmin = sx0;
                 xmax = sx1;
             }
         }
         if let Some((sy0, sy1)) = opts.shared_ylim {
-            if !self.has_explicit_ylim() && sy0.is_finite() && sy1.is_finite() && sy1 > sy0 {
+            if sy0.is_finite() && sy1.is_finite() && sy1 > sy0 {
                 ymin = sy0;
                 ymax = sy1;
             }
@@ -1260,13 +1270,13 @@ impl Axes {
         let entries = self.collect_legend_entries();
         let (mut xmin, mut xmax, mut ymin, mut ymax) = self.resolve_bounds();
         if let Some((sx0, sx1)) = opts.shared_xlim {
-            if !self.has_explicit_xlim() && sx0.is_finite() && sx1.is_finite() && sx1 > sx0 {
+            if sx0.is_finite() && sx1.is_finite() && sx1 > sx0 {
                 xmin = sx0;
                 xmax = sx1;
             }
         }
         if let Some((sy0, sy1)) = opts.shared_ylim {
-            if !self.has_explicit_ylim() && sy0.is_finite() && sy1.is_finite() && sy1 > sy0 {
+            if sy0.is_finite() && sy1.is_finite() && sy1 > sy0 {
                 ymin = sy0;
                 ymax = sy1;
             }

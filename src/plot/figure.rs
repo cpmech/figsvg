@@ -7,6 +7,7 @@ use crate::canvas::{Anchor, Canvas};
 use crate::geom::Rect;
 use crate::plot::axes::{Axes, RenderOptions};
 use crate::plot::contour::{ColorbarPos, ContourPlot};
+use crate::plot::ticks::Scale;
 use crate::style::{Color, PANEL_LETTER_PX};
 
 /// Maximum number of grid rows or columns allowed in a single [`Figure`].
@@ -193,15 +194,33 @@ impl Figure {
         self
     }
 
-    /// Shares x-axis limits across panels in each column and hides x-axis tick labels
-    /// and x-labels on interior (non-bottom) rows in multi-row grids.
+    /// Shares x-axis limits across the single-cell panels of each column and hides x-axis
+    /// tick labels and x-labels on interior (non-bottom) rows in multi-row grids.
+    ///
+    /// Limits are shared only when every single-cell panel in the column uses the same
+    /// x-axis [`Scale`]. A column that mixes linear and logarithmic panels is left fully
+    /// independent, so its interior panels keep their own tick labels.
+    ///
+    /// If any panel in the column sets explicit x limits, the shared range is the union of
+    /// the resolved ranges of the explicit panels, and every panel in the column adopts it
+    /// (including the panel that set explicit limits). Otherwise the shared range is the
+    /// union of the automatic ranges.
     pub fn share_x(&mut self, share: bool) -> &mut Self {
         self.share_x = share;
         self
     }
 
-    /// Shares y-axis limits across panels in each row and hides y-axis tick labels
-    /// and y-labels on interior (non-leftmost) columns in multi-column grids.
+    /// Shares y-axis limits across the single-cell panels of each row and hides y-axis
+    /// tick labels and y-labels on interior (non-leftmost) columns in multi-column grids.
+    ///
+    /// Limits are shared only when every single-cell panel in the row uses the same
+    /// y-axis [`Scale`]. A row that mixes linear and logarithmic panels is left fully
+    /// independent, so its interior panels keep their own tick labels.
+    ///
+    /// If any panel in the row sets explicit y limits, the shared range is the union of
+    /// the resolved ranges of the explicit panels, and every panel in the row adopts it
+    /// (including the panel that set explicit limits). Otherwise the shared range is the
+    /// union of the automatic ranges.
     pub fn share_y(&mut self, share: bool) -> &mut Self {
         self.share_y = share;
         self
@@ -319,32 +338,42 @@ impl Figure {
         // Compute per-column shared x-limits and per-row shared y-limits when requested.
         let mut col_xlim: Vec<Option<(f64, f64)>> = vec![None; cols];
         if self.share_x {
-            for slot in &self.panels {
-                let (_r0, _r1, c0, c1, _) = panel_rect_for(slot);
-                if c1 == c0 + 1 {
-                    let (x0, x1, _, _) = slot.axes.resolve_bounds();
-                    if x0.is_finite() && x1.is_finite() && x1 > x0 {
-                        col_xlim[c0] = Some(match col_xlim[c0] {
-                            Some((lo, hi)) => (lo.min(x0), hi.max(x1)),
-                            None => (x0, x1),
-                        });
-                    }
+            for (c, slot) in col_xlim.iter_mut().enumerate() {
+                let members: Vec<&Axes> = self
+                    .panels
+                    .iter()
+                    .filter(|panel| {
+                        let (_r0, _r1, c0, c1, _) = panel_rect_for(panel);
+                        c1 == c0 + 1 && c0 == c
+                    })
+                    .map(|panel| &panel.axes)
+                    .collect();
+                let Some(first) = members.first() else { continue };
+                let scale = first.x_scale();
+                if members.iter().any(|member| member.x_scale() != scale) {
+                    continue;
                 }
+                *slot = shared_group_limits(&members, scale, true);
             }
         }
         let mut row_ylim: Vec<Option<(f64, f64)>> = vec![None; rows];
         if self.share_y {
-            for slot in &self.panels {
-                let (r0, r1, _c0, _c1, _) = panel_rect_for(slot);
-                if r1 == r0 + 1 {
-                    let (_, _, y0, y1) = slot.axes.resolve_bounds();
-                    if y0.is_finite() && y1.is_finite() && y1 > y0 {
-                        row_ylim[r0] = Some(match row_ylim[r0] {
-                            Some((lo, hi)) => (lo.min(y0), hi.max(y1)),
-                            None => (y0, y1),
-                        });
-                    }
+            for (r, slot) in row_ylim.iter_mut().enumerate() {
+                let members: Vec<&Axes> = self
+                    .panels
+                    .iter()
+                    .filter(|panel| {
+                        let (r0, r1, _c0, _c1, _) = panel_rect_for(panel);
+                        r1 == r0 + 1 && r0 == r
+                    })
+                    .map(|panel| &panel.axes)
+                    .collect();
+                let Some(first) = members.first() else { continue };
+                let scale = first.y_scale();
+                if members.iter().any(|member| member.y_scale() != scale) {
+                    continue;
                 }
+                *slot = shared_group_limits(&members, scale, false);
             }
         }
 
@@ -354,12 +383,14 @@ impl Figure {
         if self.align_labels {
             for slot in &self.panels {
                 let (r0, r1, c0, c1, rect) = panel_rect_for(slot);
+                let share_x_active = self.share_x && col_xlim[c0].is_some() && c1 == c0 + 1;
+                let share_y_active = self.share_y && row_ylim[r0].is_some() && r1 == r0 + 1;
                 let opts = RenderOptions {
                     suppress_colorbar: suppress_cb,
-                    suppress_x: self.share_x && r1 < rows,
-                    suppress_y: self.share_y && c0 > 0,
-                    shared_xlim: if self.share_x && c1 == c0 + 1 { col_xlim[c0] } else { None },
-                    shared_ylim: if self.share_y && r1 == r0 + 1 { row_ylim[r0] } else { None },
+                    suppress_x: share_x_active && r1 < rows,
+                    suppress_y: share_y_active && c0 > 0,
+                    shared_xlim: if share_x_active { col_xlim[c0] } else { None },
+                    shared_ylim: if share_y_active { row_ylim[r0] } else { None },
                     shared_contour_levels: shared_levels,
                     ..RenderOptions::default()
                 };
@@ -371,14 +402,16 @@ impl Figure {
 
         for (index, slot) in self.panels.iter().enumerate() {
             let (r0, r1, c0, c1, panel_rect) = panel_rect_for(slot);
+            let share_x_active = self.share_x && col_xlim[c0].is_some() && c1 == c0 + 1;
+            let share_y_active = self.share_y && row_ylim[r0].is_some() && r1 == r0 + 1;
             let opts = RenderOptions {
                 min_left_margin: if self.align_labels { col_left[c0] } else { 0.0 },
                 min_bottom_margin: if self.align_labels { row_bottom[r1 - 1] } else { 0.0 },
                 suppress_colorbar: suppress_cb,
-                suppress_x: self.share_x && r1 < rows,
-                suppress_y: self.share_y && c0 > 0,
-                shared_xlim: if self.share_x && c1 == c0 + 1 { col_xlim[c0] } else { None },
-                shared_ylim: if self.share_y && r1 == r0 + 1 { row_ylim[r0] } else { None },
+                suppress_x: share_x_active && r1 < rows,
+                suppress_y: share_y_active && c0 > 0,
+                shared_xlim: if share_x_active { col_xlim[c0] } else { None },
+                shared_ylim: if share_y_active { row_ylim[r0] } else { None },
                 shared_contour_levels: shared_levels,
             };
 
@@ -437,6 +470,41 @@ impl Figure {
         let mut canvas = Canvas::new(self.width_px, self.height_px);
         self.render_to(&mut canvas);
         canvas.save(path)
+    }
+}
+
+/// Returns the shared limits for one column (horizontal) or row group.
+///
+/// The group adopts the union of the resolved ranges of the panels that set explicit limits,
+/// or of all panels when none does. A logarithmic union that reaches zero or below is rejected.
+fn shared_group_limits(members: &[&Axes], scale: Scale, horizontal: bool) -> Option<(f64, f64)> {
+    let any_explicit = members.iter().any(|member| {
+        if horizontal {
+            member.has_explicit_xlim()
+        } else {
+            member.has_explicit_ylim()
+        }
+    });
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for member in members {
+        let explicit = if horizontal {
+            member.has_explicit_xlim()
+        } else {
+            member.has_explicit_ylim()
+        };
+        if any_explicit && !explicit {
+            continue;
+        }
+        let (x0, x1, y0, y1) = member.resolve_bounds();
+        let (a, b) = if horizontal { (x0, x1) } else { (y0, y1) };
+        lo = lo.min(a);
+        hi = hi.max(b);
+    }
+    if lo.is_finite() && hi.is_finite() && hi > lo && (scale == Scale::Linear || lo > 0.0) {
+        Some((lo, hi))
+    } else {
+        None
     }
 }
 
