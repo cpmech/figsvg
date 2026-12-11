@@ -6,6 +6,10 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
+if [ -z "${FONTCONFIG_FILE:-}" ] && [ -f "$root/assets/fonts/fonts.conf" ]; then
+    export FONTCONFIG_FILE="$root/assets/fonts/fonts.conf"
+fi
+
 require_rsvg=0
 for arg in "$@"; do
     case "$arg" in

@@ -177,6 +177,10 @@ The grammar is:
 Plain text and standard math use `Libertinus Serif`; calligraphic capitals (`\mathcal{...}` in the
 Unicode Mathematical Alphanumeric Symbols block `>= U+1D400`) emit `font-family="Libertinus Math"`,
 so both `Libertinus Serif` and `Libertinus Math` should be installed wherever SVGs are rasterized.
+The repository bundles the five needed OpenType faces (SIL OFL 1.1) and a relocatable Fontconfig
+file under `assets/fonts/` (excluded from the published crate); set
+`FONTCONFIG_FILE=assets/fonts/fonts.conf` when invoking `rsvg-convert` in environments without
+system-installed Libertinus fonts.
 
 A barred run, which is a radicand or a `\dfrac` part, may not contain a space because librsvg stops
 an overline at the first space. Scripts inside a barred run must be flat and use Unicode subscript
