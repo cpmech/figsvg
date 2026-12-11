@@ -67,7 +67,7 @@ fig.axes(0, 2)
     .colorbar(true);
 
 let svg = fig.finish();
-assert!(svg.contains("<polygon "));
+assert!(svg.contains("<path "));
 ```
 
 ### 2D meshes and flowcharts

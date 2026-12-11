@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::canvas::{Anchor, Canvas};
+use crate::canvas::{Anchor, Canvas, PathBuilder};
 use crate::geom::{Pt, Rect};
 use crate::math::estimate_rich_width;
 use crate::plot::axes::DataMap;
@@ -232,8 +232,8 @@ impl ContourPlot {
             .map(|&v| estimate_rich_width(&format_level(v), TICK_PX))
             .fold(18.0_f64, f64::max);
         let label_w = if self.colorbar_label.is_empty() { 0.0 } else { LABEL_PX * 1.45 + 4.0 };
-        // gap (10) + bar (12) + tick (3.5) + gap (3) + ticks + label
-        10.0 + 12.0 + 6.5 + max_tick_w + label_w
+        // gap (7) + bar (9.5) + tick (3.5) + gap (3) + ticks + label
+        7.0 + 9.5 + 6.5 + max_tick_w + label_w
     }
 
     /// Resolves sorted, strictly increasing contour levels.
@@ -343,7 +343,7 @@ impl ContourPlot {
             return;
         }
 
-        // 1. Filled iso-bands.
+        // 1. Filled iso-bands (one compound `<path>` per band for compact, fast-rendering SVGs).
         if self.filled {
             let n_bands = levels.len() - 1;
             for band in 0..n_bands {
@@ -355,13 +355,23 @@ impl ContourPlot {
                 // A subtle matching micro-stroke eliminates SVG anti-aliasing seams between adjacent cells.
                 let seam = Stroke::hairline().with_color(color).with_width(0.35).with_opacity(self.fill_alpha);
                 let is_top_band = band + 1 == n_bands;
+                let mut pb = PathBuilder::new();
+                let mut has_poly = false;
                 for tri in &tris {
                     if let Some(poly) = clip_triangle_band(tri, lo, hi, is_top_band) {
                         let pts: Vec<Pt> = poly.iter().filter_map(|v| map.to_px(v.x, v.y)).collect();
                         if pts.len() >= 3 {
-                            canvas.polygon(&pts, &seam, fill);
+                            pb.move_to(pts[0]);
+                            for &p in &pts[1..] {
+                                pb.line_to(p);
+                            }
+                            pb.close();
+                            has_poly = true;
                         }
                     }
+                }
+                if has_poly {
+                    canvas.path(&pb.finish(), &seam, fill);
                 }
             }
         }
@@ -472,8 +482,8 @@ impl ContourPlot {
         if levels.len() < 2 {
             return;
         }
-        let bar_x = plot_rect.right() + 10.0;
-        let bar_w = 12.0;
+        let bar_x = plot_rect.right() + 7.0;
+        let bar_w = 9.5;
         let bar_y = plot_rect.top();
         let bar_h = plot_rect.height;
         let n_bands = levels.len() - 1;
@@ -497,18 +507,27 @@ impl ContourPlot {
         canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::medium().with_width(MEDIUM_PX), None);
 
         // Select evenly spaced level ticks so colorbar labels never collide vertically.
-        let max_ticks = ((bar_h / 18.0).floor() as usize).clamp(2, levels.len());
+        let max_ticks = ((bar_h / 20.0).floor() as usize).clamp(2, levels.len());
         let stride = (levels.len().saturating_sub(1)).div_ceil(max_ticks.saturating_sub(1).max(1)).max(1);
         let tick_stroke = Stroke::hairline().with_width(HAIRLINE_PX * 1.3);
         let mut max_tick_w = 0.0_f64;
+        let mut last_tick_py: Option<f64> = None;
 
         for (i, &lv) in levels.iter().enumerate() {
-            let is_end = i == 0 || i == levels.len() - 1;
-            if !is_end && (i % stride != 0 || (levels.len() - 1 - i) < stride / 2) {
-                continue;
+            let is_top = i == levels.len() - 1;
+            if i != 0 && i % stride != 0 {
+                if !is_top {
+                    continue;
+                }
+                let frac = i as f64 / (levels.len() - 1) as f64;
+                let py = bar_y + bar_h * (1.0 - frac);
+                if last_tick_py.is_some_and(|prev| (prev - py).abs() < 15.0) {
+                    continue;
+                }
             }
             let frac = i as f64 / (levels.len() - 1) as f64;
             let py = bar_y + bar_h * (1.0 - frac);
+            last_tick_py = Some(py);
             canvas.line([bar_x + bar_w, py], [bar_x + bar_w + 3.5, py], &tick_stroke);
             let lbl = format_level(lv);
             max_tick_w = max_tick_w.max(estimate_rich_width(&lbl, TICK_PX));

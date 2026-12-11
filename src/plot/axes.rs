@@ -2274,7 +2274,7 @@ mod tests {
             .inline_labels(true)
             .colorbar_label(r"$f(x, y)$");
         let c_svg = c_ax.finish(320.0, 240.0);
-        assert!(c_svg.contains("<polygon "));
+        assert!(c_svg.contains("<path "));
         assert!(c_svg.contains("<polyline "));
         assert!(!c_svg.contains("NaN"));
 
