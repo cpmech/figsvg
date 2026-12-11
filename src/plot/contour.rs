@@ -368,13 +368,48 @@ impl ContourPlot {
         }
     }
 
-    /// Resolves the fill color of iso-band `band` out of `n_bands`.
-    fn band_color(&self, band: usize, n_bands: usize) -> Color {
+    /// Returns whether `levels` are evenly spaced within floating-point tolerance.
+    fn levels_are_uniform(levels: &[f64]) -> bool {
+        let (Some(&lo), Some(&hi)) = (levels.first(), levels.last()) else {
+            return false;
+        };
+        let span = (hi - lo).abs();
+        span == 0.0 || levels.windows(2).all(|w| ((w[1] - w[0]) - (levels[1] - levels[0])).abs() <= span * 1e-9)
+    }
+
+    /// Resolves the fill color of iso-band `band` for the given `levels`.
+    ///
+    /// Colormap bands sample at the midpoint of the band's value interval, so the field and the
+    /// colorbar share one value scale even when the levels are not evenly spaced. Explicit
+    /// discrete `colors` keep the index-based selection.
+    fn band_color(&self, band: usize, levels: &[f64]) -> Color {
         if !self.colors.is_empty() {
-            self.colors[band % self.colors.len()]
+            return self.colors[band % self.colors.len()];
+        }
+        let (Some(&lo), Some(&hi)) = (levels.first(), levels.last()) else {
+            return self.colormap.sample(0.5);
+        };
+        let (Some(&band_lo), Some(&band_hi)) = (levels.get(band), levels.get(band + 1)) else {
+            return self.colormap.sample(0.5);
+        };
+        let span = hi - lo;
+        let t = if span.abs() == 0.0 {
+            0.5
+        } else if Self::levels_are_uniform(levels) {
+            // An even split gives the same midpoint fraction without rounding drift, keeping
+            // evenly spaced output byte-identical.
+            (band as f64 + 0.5) / (levels.len() - 1) as f64
         } else {
-            let t = (band as f64 + 0.5) / n_bands as f64;
-            self.colormap.sample(t)
+            (0.5 * (band_lo + band_hi) - lo) / span
+        };
+        self.colormap.sample(t)
+    }
+
+    /// Resolves the single fill color of a constant scalar field.
+    fn constant_color(&self) -> Color {
+        match self.colors.first() {
+            Some(&color) => color,
+            None => self.colormap.sample(0.5),
         }
     }
 
@@ -552,7 +587,7 @@ impl ContourPlot {
 
     /// Fills the whole data domain with one band for a constant scalar field.
     fn render_constant_band(&self, canvas: &mut Canvas, map: &DataMap, tris: &[[Vert; 3]]) {
-        let color = self.band_color(0, 1);
+        let color = self.constant_color();
         let fill = Some(color.fill_alpha(self.fill_alpha));
         // A subtle matching micro-stroke eliminates SVG anti-aliasing seams between adjacent cells.
         let seam = Stroke::hairline().with_color(color).with_width(0.35).with_opacity(self.fill_alpha);
@@ -584,7 +619,7 @@ impl ContourPlot {
         let Some(label) = format_levels(&[mid], 0.0).into_iter().next() else {
             return;
         };
-        let color = self.band_color(0, 1);
+        let color = self.constant_color();
         let tick_stroke = Stroke::hairline().with_width(HAIRLINE_PX * 1.3);
 
         match pos {
@@ -713,7 +748,7 @@ impl ContourPlot {
             for band in 0..n_bands {
                 let lo = levels[band];
                 let hi = levels[band + 1];
-                let color = self.band_color(band, n_bands);
+                let color = self.band_color(band, levels);
                 let fill = Some(color.fill_alpha(self.fill_alpha));
                 // A subtle matching micro-stroke eliminates SVG anti-aliasing seams between adjacent cells.
                 let seam = Stroke::hairline().with_color(color).with_width(0.35).with_opacity(self.fill_alpha);
@@ -866,7 +901,18 @@ impl ContourPlot {
         if levels.len() < 2 {
             return;
         }
-        let span = (levels[levels.len() - 1] - levels[0]).abs();
+        let lo = levels[0];
+        let hi = levels[levels.len() - 1];
+        let span = hi - lo;
+        let span_abs = span.abs();
+        let uniform = Self::levels_are_uniform(levels);
+        // Adjacent bands overlap by a hairline only when their pixel heights are equal; on a
+        // non-uniform value scale that overlap would distort the measured proportions.
+        let seam_pad = if uniform { 0.3 } else { 0.0 };
+        let fracs: Vec<f64> = levels
+            .iter()
+            .map(|&value| if span_abs > 0.0 { (value - lo) / span } else { 0.5 })
+            .collect();
         let n_bands = levels.len() - 1;
         let tick_stroke = Stroke::hairline().with_width(HAIRLINE_PX * 1.3);
 
@@ -876,16 +922,24 @@ impl ContourPlot {
                 let bar_w = 9.5;
                 let bar_y = anchor_rect.top();
                 let bar_h = anchor_rect.height;
-                let band_h = bar_h / n_bands as f64;
 
                 for i in 0..n_bands {
-                    let color = self.band_color(i, n_bands);
-                    let y_top = bar_y + bar_h - (i + 1) as f64 * band_h;
+                    let color = self.band_color(i, levels);
+                    // Evenly spaced levels keep the equal-split arithmetic so reference outputs
+                    // remain byte-identical; non-uniform levels map values onto the bar.
+                    let (y_top, band_h) = if uniform {
+                        let band_h = bar_h / n_bands as f64;
+                        (bar_y + bar_h - (i + 1) as f64 * band_h, band_h)
+                    } else {
+                        let frac_lo = fracs[i];
+                        let frac_hi = fracs[i + 1];
+                        (bar_y + bar_h * (1.0 - frac_hi), bar_h * (frac_hi - frac_lo))
+                    };
                     canvas.rect(
                         bar_x,
                         y_top,
                         bar_w,
-                        band_h + 0.3,
+                        band_h + seam_pad,
                         &Stroke::none(),
                         Some(color.fill_alpha(self.fill_alpha)),
                     );
@@ -898,25 +952,23 @@ impl ContourPlot {
                 let mut last_tick_py: Option<f64> = None;
 
                 for (i, &lv) in levels.iter().enumerate() {
+                    let frac = if uniform { i as f64 / (levels.len() - 1) as f64 } else { fracs[i] };
+                    let py = bar_y + bar_h * (1.0 - frac);
                     let is_top = i == levels.len() - 1;
                     if i != 0 && i % stride != 0 {
                         if !is_top {
                             continue;
                         }
-                        let frac = i as f64 / (levels.len() - 1) as f64;
-                        let py = bar_y + bar_h * (1.0 - frac);
                         if last_tick_py.is_some_and(|prev| (prev - py).abs() < 15.0) {
                             continue;
                         }
                     }
-                    let frac = i as f64 / (levels.len() - 1) as f64;
-                    let py = bar_y + bar_h * (1.0 - frac);
                     last_tick_py = Some(py);
                     drawn.push((lv, py));
                 }
 
                 let values: Vec<f64> = drawn.iter().map(|&(value, _)| value).collect();
-                let labels = self.format_cb_labels(&values, span * 1e-9);
+                let labels = self.format_cb_labels(&values, span_abs * 1e-9);
                 let mut max_tick_w = 0.0_f64;
                 for (&(_, py), label) in drawn.iter().zip(&labels) {
                     canvas.line([bar_x + bar_w, py], [bar_x + bar_w + 3.5, py], &tick_stroke);
@@ -947,16 +999,24 @@ impl ContourPlot {
                 let bar_x = anchor_rect.left() - 7.0 - offset_px - bar_w;
                 let bar_y = anchor_rect.top();
                 let bar_h = anchor_rect.height;
-                let band_h = bar_h / n_bands as f64;
 
                 for i in 0..n_bands {
-                    let color = self.band_color(i, n_bands);
-                    let y_top = bar_y + bar_h - (i + 1) as f64 * band_h;
+                    let color = self.band_color(i, levels);
+                    // Evenly spaced levels keep the equal-split arithmetic so reference outputs
+                    // remain byte-identical; non-uniform levels map values onto the bar.
+                    let (y_top, band_h) = if uniform {
+                        let band_h = bar_h / n_bands as f64;
+                        (bar_y + bar_h - (i + 1) as f64 * band_h, band_h)
+                    } else {
+                        let frac_lo = fracs[i];
+                        let frac_hi = fracs[i + 1];
+                        (bar_y + bar_h * (1.0 - frac_hi), bar_h * (frac_hi - frac_lo))
+                    };
                     canvas.rect(
                         bar_x,
                         y_top,
                         bar_w,
-                        band_h + 0.3,
+                        band_h + seam_pad,
                         &Stroke::none(),
                         Some(color.fill_alpha(self.fill_alpha)),
                     );
@@ -971,13 +1031,13 @@ impl ContourPlot {
                     if i != 0 && i % stride != 0 && i != levels.len() - 1 {
                         continue;
                     }
-                    let frac = i as f64 / (levels.len() - 1) as f64;
+                    let frac = if uniform { i as f64 / (levels.len() - 1) as f64 } else { fracs[i] };
                     let py = bar_y + bar_h * (1.0 - frac);
                     drawn.push((lv, py));
                 }
 
                 let values: Vec<f64> = drawn.iter().map(|&(value, _)| value).collect();
-                let labels = self.format_cb_labels(&values, span * 1e-9);
+                let labels = self.format_cb_labels(&values, span_abs * 1e-9);
                 let mut max_tick_w = 0.0_f64;
                 for (&(_, py), label) in drawn.iter().zip(&labels) {
                     canvas.line([bar_x, py], [bar_x - 3.5, py], &tick_stroke);
@@ -1007,15 +1067,22 @@ impl ContourPlot {
                 } else {
                     anchor_rect.top() - 8.0 - offset_px - bar_h
                 };
-                let band_w = bar_w / n_bands as f64;
-
                 for i in 0..n_bands {
-                    let color = self.band_color(i, n_bands);
-                    let x_left = bar_x + i as f64 * band_w;
+                    let color = self.band_color(i, levels);
+                    // Evenly spaced levels keep the equal-split arithmetic so reference outputs
+                    // remain byte-identical; non-uniform levels map values onto the bar.
+                    let (x_left, band_w) = if uniform {
+                        let band_w = bar_w / n_bands as f64;
+                        (bar_x + i as f64 * band_w, band_w)
+                    } else {
+                        let frac_lo = fracs[i];
+                        let frac_hi = fracs[i + 1];
+                        (bar_x + bar_w * frac_lo, bar_w * (frac_hi - frac_lo))
+                    };
                     canvas.rect(
                         x_left,
                         bar_y,
-                        band_w + 0.3,
+                        band_w + seam_pad,
                         bar_h,
                         &Stroke::none(),
                         Some(color.fill_alpha(self.fill_alpha)),
@@ -1030,13 +1097,13 @@ impl ContourPlot {
                     if i != 0 && i % stride != 0 && i != levels.len() - 1 {
                         continue;
                     }
-                    let frac = i as f64 / (levels.len() - 1) as f64;
+                    let frac = if uniform { i as f64 / (levels.len() - 1) as f64 } else { fracs[i] };
                     let px = bar_x + bar_w * frac;
                     drawn.push((lv, px));
                 }
 
                 let values: Vec<f64> = drawn.iter().map(|&(value, _)| value).collect();
-                let labels = self.format_cb_labels(&values, span * 1e-9);
+                let labels = self.format_cb_labels(&values, span_abs * 1e-9);
                 for (&(_, px), label) in drawn.iter().zip(&labels) {
                     if is_bottom {
                         canvas.line([px, bar_y + bar_h], [px, bar_y + bar_h + 3.5], &tick_stroke);

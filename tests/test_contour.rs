@@ -148,7 +148,7 @@ fn shared_colorbar_uses_first_explicit_levels_in_every_panel() {
 
     let bars = colorbar_band_rects(&svg);
     assert_eq!(bars.len(), 4, "shared colorbar must draw one rectangle per band");
-    let bar_fills: Vec<&str> = bars.iter().map(|(_, fill)| fill.as_str()).collect();
+    let bar_fills: Vec<&str> = bars.iter().map(|band| band.fill.as_str()).collect();
 
     assert_eq!(panel_a[0], bar_fills[0], "panel A must use the bottom shared band color");
     assert_eq!(panel_b[3], bar_fills[3], "panel B's top band must use the top shared band color");
@@ -163,6 +163,95 @@ fn shared_colorbar_uses_first_explicit_levels_in_every_panel() {
         ax.finish(320.0, 280.0)
     });
     assert_eq!(colorbar_tick_labels(&svg_single), explicit_levels);
+}
+
+#[test]
+fn colorbar_bands_and_ticks_follow_value_spacing() {
+    let svg = assert_deterministic(|| {
+        let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |x, _| 100.0 * x);
+        let mut ax = Axes::new();
+        ax.contour(&xs, &ys, &zs)
+            .levels(&[0.0, 1.0, 2.0, 10.0, 100.0])
+            .filled(true)
+            .lines(false)
+            .colorbar(true);
+        ax.finish(560.0, 400.0)
+    });
+
+    let frame = colorbar_frame(&svg);
+    let bands = colorbar_band_rects(&svg);
+    assert_eq!(bands.len(), 4, "one colorbar band per level interval");
+    for (band, expected) in bands.iter().zip([0.01, 0.01, 0.08, 0.90]) {
+        let fraction = band.height / frame.height;
+        assert!(
+            (fraction - expected).abs() <= 0.002,
+            "band height fraction {fraction} is not the value fraction {expected}"
+        );
+    }
+
+    let ticks = colorbar_tick_ys(&svg, frame.x);
+    assert_eq!(ticks.len(), 5, "every level needs a colorbar tick");
+    for (y, expected) in ticks.iter().zip([0.0, 0.01, 0.02, 0.10, 1.0]) {
+        let fraction = (frame.y + frame.height - y) / frame.height;
+        assert!(
+            (fraction - expected).abs() <= 0.002,
+            "tick value fraction {fraction} is not the value fraction {expected}"
+        );
+    }
+
+    let groups = clip_group_bodies(&svg);
+    assert_eq!(groups.len(), 1, "expected one clipped data layer");
+    let top_fill = &bands.last().expect("top colorbar band").fill;
+    let paths = svg_paths(&groups[0]);
+    let field = paths
+        .iter()
+        .find(|path| &path.fill == top_fill)
+        .expect("field band matching the top colorbar band");
+    let points = path_points(&field.d);
+    let min_x = points.iter().map(|point| point.0).fold(f64::INFINITY, f64::min);
+    let max_x = points.iter().map(|point| point.0).fold(f64::NEG_INFINITY, f64::max);
+    let extent = (max_x - min_x) / clip_rect_width(&svg, 0);
+    assert!(
+        (0.89..=0.91).contains(&extent),
+        "the 10..100 field band must span 90 percent of the clip width, got {extent}"
+    );
+}
+
+#[test]
+fn uniform_colorbar_geometry_stays_equal_split() {
+    let svg = assert_deterministic(|| {
+        let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |x, _| x);
+        let mut ax = Axes::new();
+        ax.contour(&xs, &ys, &zs)
+            .levels(&[0.0, 1.0, 2.0, 3.0, 4.0])
+            .filled(true)
+            .lines(false)
+            .colorbar(true);
+        ax.finish(560.0, 400.0)
+    });
+
+    let frame = colorbar_frame(&svg);
+    let bands = colorbar_band_rects(&svg);
+    assert_eq!(bands.len(), 4, "one colorbar band per level interval");
+    let quarter = frame.height / 4.0;
+    // Uniform bands keep the 0.3 px seam overlap, so their drawn rectangles are 0.3 px taller
+    // than the equal value interval they cover.
+    let net_height = |band: &SvgRect| band.height - 0.3;
+    for band in &bands {
+        let height = net_height(band);
+        assert!(
+            (height - quarter).abs() <= 0.002,
+            "uniform levels must split the bar evenly, got net height {height} for a quarter of {}",
+            frame.height
+        );
+    }
+
+    let ticks = colorbar_tick_ys(&svg, frame.x);
+    assert_eq!(ticks.len(), 5, "every level needs a colorbar tick");
+    for (y, expected) in ticks.iter().zip([0.0, 0.25, 0.5, 0.75, 1.0]) {
+        let fraction = (frame.y + frame.height - y) / frame.height;
+        assert!((fraction - expected).abs() <= 0.002, "uniform tick fraction {fraction} is not {expected}");
+    }
 }
 
 /// Returns the body of every `<g clip-path="url(#clipN)">` group in document order.
@@ -213,25 +302,111 @@ fn path_fills(fragment: &str) -> Vec<String> {
     fills
 }
 
-/// Returns `(x, fill)` for every colorbar band rectangle in bottom-to-top drawing order.
-fn colorbar_band_rects(svg: &str) -> Vec<(f64, String)> {
-    let mut bands = Vec::new();
+struct SvgRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    fill: String,
+}
+
+/// Parses every `<rect>` element that carries numeric geometry and a fill.
+fn svg_rects(svg: &str) -> Vec<SvgRect> {
+    let mut rects = Vec::new();
     let mut rest = svg;
     while let Some(start) = rest.find("<rect ") {
         let element = &rest[start..];
         let tag_end = element.find('>').expect("rect tag end");
         let tag = &element[..tag_end];
-        if attr_value(tag, "width").as_deref() == Some("9.5") {
-            let x = attr_value(tag, "x").and_then(|value| value.parse::<f64>().ok());
-            if let (Some(x), Some(fill)) = (x, attr_value(tag, "fill")) {
-                if fill != "none" {
-                    bands.push((x, fill));
-                }
+        let number = |name: &str| attr_value(tag, name).and_then(|value| value.parse::<f64>().ok());
+        if let (Some(x), Some(y), Some(width), Some(height), Some(fill)) =
+            (number("x"), number("y"), number("width"), number("height"), attr_value(tag, "fill"))
+        {
+            rects.push(SvgRect { x, y, width, height, fill });
+        }
+        rest = &element[tag_end + 1..];
+    }
+    rects
+}
+
+/// Returns every colorbar band rectangle in bottom-to-top drawing order.
+fn colorbar_band_rects(svg: &str) -> Vec<SvgRect> {
+    svg_rects(svg)
+        .into_iter()
+        .filter(|rect| (rect.width - 9.5).abs() < 1e-9 && rect.fill != "none")
+        .collect()
+}
+
+/// Returns the colorbar frame rectangle.
+fn colorbar_frame(svg: &str) -> SvgRect {
+    svg_rects(svg)
+        .into_iter()
+        .find(|rect| (rect.width - 9.5).abs() < 1e-9 && rect.fill == "none")
+        .expect("colorbar frame rectangle")
+}
+
+/// Returns the y coordinates of colorbar ticks drawn on the right side of the frame.
+fn colorbar_tick_ys(svg: &str, frame_x: f64) -> Vec<f64> {
+    let mut ticks = Vec::new();
+    let mut rest = svg;
+    while let Some(start) = rest.find("<line ") {
+        let element = &rest[start..];
+        let tag_end = element.find('>').expect("line tag end");
+        let tag = &element[..tag_end];
+        let number = |name: &str| attr_value(tag, name).and_then(|value| value.parse::<f64>().ok());
+        if let (Some(x1), Some(y1), Some(x2)) = (number("x1"), number("y1"), number("x2")) {
+            if (x1 - (frame_x + 9.5)).abs() <= 0.02 && (x2 - (frame_x + 13.0)).abs() <= 0.02 {
+                ticks.push(y1);
             }
         }
         rest = &element[tag_end + 1..];
     }
-    bands
+    ticks
+}
+
+struct SvgPath {
+    d: String,
+    fill: String,
+}
+
+/// Parses every `<path>` element that carries both path data and a fill.
+fn svg_paths(fragment: &str) -> Vec<SvgPath> {
+    let mut paths = Vec::new();
+    let mut rest = fragment;
+    while let Some(start) = rest.find("<path ") {
+        let element = &rest[start..];
+        let tag_end = element.find('>').expect("path tag end");
+        let tag = &element[..tag_end];
+        if let (Some(d), Some(fill)) = (attr_value(tag, "d"), attr_value(tag, "fill")) {
+            paths.push(SvgPath { d, fill });
+        }
+        rest = &element[tag_end + 1..];
+    }
+    paths
+}
+
+/// Returns the coordinate pairs of a path made only of `M` and `L` commands.
+fn path_points(d: &str) -> Vec<(f64, f64)> {
+    let mut numbers = d.split_whitespace().filter_map(|token| token.parse::<f64>().ok());
+    let mut points = Vec::new();
+    while let (Some(x), Some(y)) = (numbers.next(), numbers.next()) {
+        points.push((x, y));
+    }
+    points
+}
+
+/// Returns the width of the numbered clipped data rectangle.
+fn clip_rect_width(svg: &str, index: usize) -> f64 {
+    let marker = format!("<clipPath id=\"clip{index}\">");
+    let start = svg.find(&marker).expect("clip path definition") + marker.len();
+    let rest = &svg[start..];
+    let end = rest.find("</clipPath>").expect("clip path end");
+    let rect_start = rest[..end].find("<rect ").expect("clip rectangle");
+    let rect = &rest[rect_start..end];
+    let tag_end = rect.find('>').expect("clip rectangle tag end");
+    attr_value(&rect[..tag_end], "width")
+        .and_then(|value| value.parse::<f64>().ok())
+        .expect("clip rectangle width")
 }
 
 struct SvgText {
@@ -261,7 +436,7 @@ fn svg_texts(svg: &str) -> Vec<SvgText> {
 
 /// Returns the numeric labels drawn to the right of the colorbar band rectangle.
 fn colorbar_tick_labels(svg: &str) -> Vec<f64> {
-    let bar_x = colorbar_band_rects(svg).first().expect("colorbar band rectangle").0;
+    let bar_x = colorbar_band_rects(svg).first().expect("colorbar band rectangle").x;
     svg_texts(svg)
         .into_iter()
         .filter(|text| text.x > bar_x + 9.5)
