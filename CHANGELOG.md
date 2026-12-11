@@ -10,12 +10,16 @@ All notable changes to this project are documented in this file. The format foll
 
 - Pure-Rust publication plotting in `figsvg::plot`:
   - `Axes` with linear and base-10 log scales (including log-scale bars and histograms), secondary
-    right-hand y-axes (`twinx`), colored/padded axis labels, rotated tick labels, custom/pi/step
-    ticks, thin continuous default grids, open/full/origin/none frames, `PlotText` (rotated and
-    custom-boxed callouts), `PlotArrow`, and `DataMap` overlays.
+    right-hand y-axes (`twinx`), colored/padded axis labels, rotated tick labels, step-aware
+    numeric tick formatting (preventing label collisions on small or large-offset ranges),
+    custom/pi/step ticks, normalized explicit limits (swapping `min > max` and expanding
+    `min == max` symmetrically), thin continuous default grids, open/full/origin/none frames,
+    `PlotText` (rotated and custom-boxed callouts), `PlotArrow`, and `DataMap` overlays.
   - Multi-panel `Figure` with uniform grids, `GridSpec`-style cell spans, super-title, automatic
-    `(a)`/`(b)` panel letters, `align_labels`, `share_x`/`share_y` (unifying column/row limits and
-    hiding interior labels), and `shared_colorbar` (unifying auto contour levels across panels).
+    `(a)`/`(b)` panel letters, `align_labels`, `share_x`/`share_y` (unifying single-cell panels
+    sharing one `Scale` per column/row, adopting the union of explicit limits when set, and leaving
+    mixed-scale or solo groups independent), and `shared_colorbar` (adopting the first explicit
+    level list in panel order across all panels, or unifying auto levels across z ranges).
   - Series types: `LinePlot` (lines, dashes, markers, hollow markers, scatter, `twinx`, `stop_clip`),
     `FillBetween` (shaded bands with crossing interpolation), `RefLine` (`hline`, `vline`, `cross`,
     `ray`), `BarPlot` (vertical, horizontal, stacked, grouped, error bars, value labels),
@@ -26,10 +30,12 @@ All notable changes to this project are documented in this file. The format foll
     (magnified zoom insets with corner connectors), and `Legend` (`Best` least-overlap placement,
     corners, outside top/bottom/right, multi-column).
   - 2D `ContourPlot` (rectilinear grids + unstructured triangulations, Sutherland-Hodgman iso-band
-    clipping, chained iso-lines, single-level isolines, highlighted selected level, inline labels,
-    mesh overlay, explicit band colors, `ColorbarPos` on all four sides, scientific/decimal
-    colorbar formatting) and `Colormap` (`Viridis`, `Cividis`, `Inferno`, `RdBu`, `CoolWarm`,
-    `Terrain`, `Greys`, `Blues`, `Custom`).
+    clipping, chained iso-lines, single-level isolines, constant scalar field rendering as one
+    mid-colormap band with a single centered colorbar label, highlighted selected level, inline
+    labels, mesh overlay, explicit band colors, `ColorbarPos` on all four sides, value-linear
+    band/tick spacing and midpoint color sampling for non-uniform explicit levels, step-aware and
+    explicit scientific/decimal colorbar formatting) and `Colormap` (`Viridis`, `Cividis`,
+    `Inferno`, `RdBu`, `CoolWarm`, `Terrain`, `Greys`, `Blues`, `Custom`).
 - Technical diagram helpers in `figsvg::diagram`: 2D polygonal/FEM mesh rendering (`draw_mesh_2d`,
   `draw_mesh_2d_data`, `MeshStyle` with `node_radius`, `node_color`, and `id_font_size` builders)
   with boundary edge emphasis and node/cell IDs, plus flowchart primitives (`flow_node`,

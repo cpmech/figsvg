@@ -197,9 +197,10 @@ impl Figure {
     /// Shares x-axis limits across the single-cell panels of each column and hides x-axis
     /// tick labels and x-labels on interior (non-bottom) rows in multi-row grids.
     ///
-    /// Limits are shared only when every single-cell panel in the column uses the same
-    /// x-axis [`Scale`]. A column that mixes linear and logarithmic panels is left fully
-    /// independent, so its interior panels keep their own tick labels.
+    /// Limits are shared only when a column contains at least two single-cell panels and
+    /// every one uses the same x-axis [`Scale`]. A column with fewer than two single-cell
+    /// panels or mixing linear and logarithmic panels is left independent, so its panels
+    /// keep their own tick labels.
     ///
     /// If any panel in the column sets explicit x limits, the shared range is the union of
     /// the resolved ranges of the explicit panels, and every panel in the column adopts it
@@ -213,9 +214,10 @@ impl Figure {
     /// Shares y-axis limits across the single-cell panels of each row and hides y-axis
     /// tick labels and y-labels on interior (non-leftmost) columns in multi-column grids.
     ///
-    /// Limits are shared only when every single-cell panel in the row uses the same
-    /// y-axis [`Scale`]. A row that mixes linear and logarithmic panels is left fully
-    /// independent, so its interior panels keep their own tick labels.
+    /// Limits are shared only when a row contains at least two single-cell panels and
+    /// every one uses the same y-axis [`Scale`]. A row with fewer than two single-cell
+    /// panels or mixing linear and logarithmic panels is left independent, so its panels
+    /// keep their own tick labels.
     ///
     /// If any panel in the row sets explicit y limits, the shared range is the union of
     /// the resolved ranges of the explicit panels, and every panel in the row adopts it
@@ -341,43 +343,51 @@ impl Figure {
 
         // Compute per-column shared x-limits and per-row shared y-limits when requested.
         let mut col_xlim: Vec<Option<(f64, f64)>> = vec![None; cols];
+        let mut col_bottom_row: Vec<usize> = vec![0; cols];
         if self.share_x {
-            for (c, slot) in col_xlim.iter_mut().enumerate() {
-                let members: Vec<&Axes> = self
-                    .panels
-                    .iter()
-                    .filter(|panel| {
-                        let (_r0, _r1, c0, c1, _) = panel_rect_for(panel);
-                        c1 == c0 + 1 && c0 == c
-                    })
-                    .map(|panel| &panel.axes)
-                    .collect();
-                let Some(first) = members.first() else { continue };
-                let scale = first.x_scale();
+            for c in 0..cols {
+                let mut members: Vec<&Axes> = Vec::new();
+                let mut bottom_r1 = 0;
+                for panel in &self.panels {
+                    let (_r0, r1, c0, c1, _) = panel_rect_for(panel);
+                    if c1 == c0 + 1 && c0 == c {
+                        members.push(&panel.axes);
+                        bottom_r1 = bottom_r1.max(r1);
+                    }
+                }
+                if members.len() < 2 {
+                    continue;
+                }
+                let scale = members[0].x_scale();
                 if members.iter().any(|member| member.x_scale() != scale) {
                     continue;
                 }
-                *slot = shared_group_limits(&members, scale, true);
+                col_xlim[c] = shared_group_limits(&members, scale, true);
+                col_bottom_row[c] = bottom_r1;
             }
         }
         let mut row_ylim: Vec<Option<(f64, f64)>> = vec![None; rows];
+        let mut row_left_col: Vec<usize> = vec![cols; rows];
         if self.share_y {
-            for (r, slot) in row_ylim.iter_mut().enumerate() {
-                let members: Vec<&Axes> = self
-                    .panels
-                    .iter()
-                    .filter(|panel| {
-                        let (r0, r1, _c0, _c1, _) = panel_rect_for(panel);
-                        r1 == r0 + 1 && r0 == r
-                    })
-                    .map(|panel| &panel.axes)
-                    .collect();
-                let Some(first) = members.first() else { continue };
-                let scale = first.y_scale();
+            for r in 0..rows {
+                let mut members: Vec<&Axes> = Vec::new();
+                let mut left_c0 = cols;
+                for panel in &self.panels {
+                    let (r0, r1, c0, _c1, _) = panel_rect_for(panel);
+                    if r1 == r0 + 1 && r0 == r {
+                        members.push(&panel.axes);
+                        left_c0 = left_c0.min(c0);
+                    }
+                }
+                if members.len() < 2 {
+                    continue;
+                }
+                let scale = members[0].y_scale();
                 if members.iter().any(|member| member.y_scale() != scale) {
                     continue;
                 }
-                *slot = shared_group_limits(&members, scale, false);
+                row_ylim[r] = shared_group_limits(&members, scale, false);
+                row_left_col[r] = left_c0;
             }
         }
 
@@ -391,8 +401,8 @@ impl Figure {
                 let share_y_active = self.share_y && row_ylim[r0].is_some() && r1 == r0 + 1;
                 let opts = RenderOptions {
                     suppress_colorbar: suppress_cb,
-                    suppress_x: share_x_active && r1 < rows,
-                    suppress_y: share_y_active && c0 > 0,
+                    suppress_x: share_x_active && r1 < col_bottom_row[c0],
+                    suppress_y: share_y_active && c0 > row_left_col[r0],
                     shared_xlim: if share_x_active { col_xlim[c0] } else { None },
                     shared_ylim: if share_y_active { row_ylim[r0] } else { None },
                     shared_contour_levels: shared_levels,
@@ -412,8 +422,8 @@ impl Figure {
                 min_left_margin: if self.align_labels { col_left[c0] } else { 0.0 },
                 min_bottom_margin: if self.align_labels { row_bottom[r1 - 1] } else { 0.0 },
                 suppress_colorbar: suppress_cb,
-                suppress_x: share_x_active && r1 < rows,
-                suppress_y: share_y_active && c0 > 0,
+                suppress_x: share_x_active && r1 < col_bottom_row[c0],
+                suppress_y: share_y_active && c0 > row_left_col[r0],
                 shared_xlim: if share_x_active { col_xlim[c0] } else { None },
                 shared_ylim: if share_y_active { row_ylim[r0] } else { None },
                 shared_contour_levels: shared_levels,

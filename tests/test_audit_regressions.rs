@@ -602,3 +602,162 @@ fn degenerate_shapes_contour_shared_levels_and_parser_branches() {
     let t_one = parse_csv(single_col).expect("single column csv");
     assert_eq!(t_one.column("x").expect("col x"), vec![1.0, 2.0]);
 }
+
+#[test]
+fn isolines_at_1e12_offset_preserve_exact_nodal_geometry() {
+    use figsvg::geom::sample_grid;
+
+    let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |x, _| 1e12 + x);
+    let svg = assert_deterministic(|| {
+        let mut ax = Axes::new();
+        ax.range(0.0, 1.0, 0.0, 1.0);
+        ax.contour(&xs, &ys, &zs).levels(&[1e12 + 0.5]).filled(false).lines(true);
+        ax.finish(500.0, 380.0)
+    });
+
+    // Extract clip rect and verify the isoline polyline lies at x = 0.5000 +/- 1e-4.
+    let clip_pos = svg.find("<clipPath id=\"clip0\">").expect("clip0");
+    let clip_rect = &svg[clip_pos..svg[clip_pos..].find("</clipPath>").expect("end") + clip_pos];
+    let rx: f64 = clip_rect
+        .split("x=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("rx")
+        .parse()
+        .expect("rx f64");
+    let rw: f64 = clip_rect
+        .split("width=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("rw")
+        .parse()
+        .expect("rw f64");
+
+    let poly_start = svg.find("<polyline points=\"").expect("isoline polyline");
+    let pts_str = &svg[poly_start + "<polyline points=\"".len()..];
+    let pts_str = &pts_str[..pts_str.find('"').expect("end points")];
+    let mut count = 0usize;
+    for tok in pts_str.split_whitespace() {
+        let px: f64 = tok.split(',').next().expect("px").parse().expect("px f64");
+        let x_data = (px - rx) / rw;
+        assert!((x_data - 0.5).abs() < 1e-4, "expected nodal isoline at x=0.5, got x={x_data}");
+        count += 1;
+    }
+    assert!(count >= 2, "expected at least 2 isoline vertices");
+}
+
+#[test]
+fn share_x_and_share_y_preserve_labels_beside_spanning_panels() {
+    // 2x2 grid with a bottom spanning panel: single-cell top panels must keep their x-labels and x-ticks.
+    let svg_x = assert_deterministic(|| {
+        let mut fig = Figure::new(600.0, 440.0);
+        fig.grid(2, 2).share_x(true).align_labels(true);
+        fig.axes(0, 0).xlabel("top-left-x").plot(&[0.0, 10.0], &[0.0, 1.0]);
+        fig.axes(0, 1).xlabel("top-right-x").plot(&[0.0, 5.0], &[0.0, 1.0]);
+        fig.axes_span(1..2, 0..2).xlabel("bottom-span-x").plot(&[0.0, 100.0], &[0.0, 1.0]);
+        fig.finish()
+    });
+    assert!(svg_x.contains(">top-left-x</text>"));
+    assert!(svg_x.contains(">top-right-x</text>"));
+    assert!(svg_x.contains(">bottom-span-x</text>"));
+
+    // 2x2 grid with a left spanning panel: single-cell right panels must keep their y-labels and y-ticks.
+    let svg_y = assert_deterministic(|| {
+        let mut fig = Figure::new(600.0, 440.0);
+        fig.grid(2, 2).share_y(true).align_labels(true);
+        fig.axes_span(0..2, 0..1).ylabel("left-span-y").plot(&[0.0, 1.0], &[0.0, 100.0]);
+        fig.axes(0, 1).ylabel("top-right-y").plot(&[0.0, 1.0], &[0.0, 10.0]);
+        fig.axes(1, 1).ylabel("bot-right-y").plot(&[0.0, 1.0], &[0.0, 5.0]);
+        fig.finish()
+    });
+    assert!(svg_y.contains(">left-span-y</text>"));
+    assert!(svg_y.contains(">top-right-y</text>"));
+    assert!(svg_y.contains(">bot-right-y</text>"));
+}
+
+#[test]
+fn constant_colorbar_honors_overrides_and_shared_all_constant_panels() {
+    use figsvg::geom::sample_grid;
+
+    let (xs, ys, zc) = sample_grid(0.0, 1.0, 0.0, 1.0, 5, 5, |_, _| 42.0);
+
+    // Explicit colorbar_decimals(2) on a constant field must print "42.00".
+    let svg_dec = assert_deterministic(|| {
+        let mut ax = Axes::new();
+        ax.range(0.0, 1.0, 0.0, 1.0);
+        ax.contour(&xs, &ys, &zc).filled(true).colorbar(true).colorbar_decimals(2);
+        ax.finish(460.0, 320.0)
+    });
+    assert!(svg_dec.contains(">42.00</text>"));
+
+    // Explicit colorbar_scientific(true) on a constant field must print 4.2 x 10^1.
+    let svg_sci = assert_deterministic(|| {
+        let mut ax = Axes::new();
+        ax.range(0.0, 1.0, 0.0, 1.0);
+        ax.contour(&xs, &ys, &zc).filled(true).colorbar(true).colorbar_scientific(true);
+        ax.finish(460.0, 320.0)
+    });
+    assert!(svg_sci.contains("4.2") && svg_sci.contains("10"));
+
+    // Shared colorbar with all constant panels draws one shared constant colorbar band and one "42" label.
+    let svg_shared = assert_deterministic(|| {
+        let mut fig = Figure::new(640.0, 300.0);
+        fig.grid(1, 2).shared_colorbar(ColorbarPos::Right);
+        fig.axes(0, 0)
+            .range(0.0, 1.0, 0.0, 1.0)
+            .contour(&xs, &ys, &zc)
+            .filled(true)
+            .colorbar(true);
+        fig.axes(0, 1)
+            .range(0.0, 1.0, 0.0, 1.0)
+            .contour(&xs, &ys, &zc)
+            .filled(true)
+            .colorbar(true);
+        fig.finish()
+    });
+    assert!(svg_shared.contains(">42</text>"));
+    let cb_bands = svg_shared
+        .split("<rect ")
+        .skip(1)
+        .filter(|chunk| chunk.contains("width=\"9.5\"") && !chunk.contains("fill=\"none\""))
+        .count();
+    assert_eq!(cb_bands, 1, "expected 1 shared constant colorbar band");
+}
+
+#[test]
+fn scientific_fallback_avoids_float_noise_and_extreme_span_renders() {
+    // 1e10 + 0.1*x must fall back cleanly to 1-decimal fixed labels without IEEE-754 noise.
+    let ts = generate_ticks(
+        1e10,
+        1e10 + 0.5,
+        Scale::Linear,
+        &TickSpec::Step {
+            major: 0.1,
+            minor: None,
+            decimals: None,
+        },
+        300.0,
+        true,
+    );
+    let labels: Vec<&str> = ts.major.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "10000000000",
+            "10000000000.1",
+            "10000000000.2",
+            "10000000000.3",
+            "10000000000.4",
+            "10000000000.5"
+        ]
+    );
+
+    // Extreme [-1e308, 1e308] range must not overflow pad_range, linear_auto_ticks, or axis_fraction.
+    let svg_extreme = assert_deterministic(|| {
+        let mut ax = Axes::new();
+        ax.plot(&[0.0, 1.0], &[-1e308, 1e308]);
+        ax.finish(480.0, 320.0)
+    });
+    assert!(svg_extreme.contains("<polyline "), "extreme [-1e308, 1e308] curve must render");
+    assert!(svg_extreme.contains("308"), "extreme [-1e308, 1e308] y ticks must render");
+}

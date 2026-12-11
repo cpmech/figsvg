@@ -11,7 +11,6 @@ use crate::geom::{Pt, Rect};
 use crate::math::estimate_rich_width;
 use crate::plot::axes::DataMap;
 use crate::plot::colormap::Colormap;
-use crate::plot::ticks::step_decimals;
 use crate::style::{Color, LineStyle, StrError, Stroke, CURVE_PX, GRAY_MID, HAIRLINE_PX, LABEL_PX, MEDIUM_PX, TICK_PX};
 
 /// Placement of a [`ContourPlot`] or shared [`Figure`](crate::Figure) colorbar.
@@ -346,9 +345,9 @@ impl ContourPlot {
                     _ => 0.0,
                 };
                 let zero_tol = if span > 0.0 && span.is_finite() { span * 1e-9 } else { 0.0 };
-                let max_tick_w = if override_levels.is_none() && !self.has_explicit_levels() && self.is_constant_field() {
+                let max_tick_w = if levels.is_empty() && !self.has_explicit_levels() && self.is_constant_field() {
                     let mid = self.z_bounds().map_or(0.0, |(zlo, zhi)| 0.5 * (zlo + zhi));
-                    format_levels(&[mid], 0.0)
+                    self.format_cb_labels(&[mid], 0.0)
                         .iter()
                         .map(|label| estimate_rich_width(label, TICK_PX))
                         .fold(18.0_f64, f64::max)
@@ -617,7 +616,7 @@ impl ContourPlot {
             return;
         };
         let mid = 0.5 * (zlo + zhi);
-        let Some(label) = format_levels(&[mid], 0.0).into_iter().next() else {
+        let Some(label) = self.format_cb_labels(&[mid], 0.0).into_iter().next() else {
             return;
         };
         let color = self.constant_color();
@@ -887,10 +886,6 @@ impl ContourPlot {
         if !self.wants_colorbar() {
             return;
         }
-        if override_levels.is_none() && !self.has_explicit_levels() && self.is_constant_field() {
-            self.render_constant_colorbar(canvas, anchor_rect, pos, offset_px);
-            return;
-        }
         let owned;
         let levels = match override_levels {
             Some(l) => l,
@@ -900,6 +895,9 @@ impl ContourPlot {
             }
         };
         if levels.len() < 2 {
+            if levels.is_empty() && !self.has_explicit_levels() && self.is_constant_field() {
+                self.render_constant_colorbar(canvas, anchor_rect, pos, offset_px);
+            }
             return;
         }
         let lo = levels[0];
@@ -1217,12 +1215,26 @@ fn extract_isoline_chains(tris: &[[Vert; 3]], level: f64, tol: f64) -> Vec<Vec<P
     let mut pos: BTreeMap<(i64, i64), Pt> = BTreeMap::new();
     let mut adj: BTreeMap<(i64, i64), Vec<(i64, i64)>> = BTreeMap::new();
 
-    let mut z_scale = level.abs();
+    let mut zmin = f64::INFINITY;
+    let mut zmax = f64::NEG_INFINITY;
+    let mut z_max_abs = level.abs();
     for tri in tris {
         for v in tri {
-            z_scale = z_scale.max(v.z.abs());
+            zmin = zmin.min(v.z);
+            zmax = zmax.max(v.z);
+            z_max_abs = z_max_abs.max(v.z.abs());
         }
     }
+    let z_span = if zmin.is_finite() && zmax.is_finite() {
+        (zmax - zmin).abs()
+    } else {
+        0.0
+    };
+    let z_scale = if z_span > 0.0 && z_span.is_finite() {
+        z_span.min(z_max_abs)
+    } else {
+        0.0
+    };
     let eps = if z_scale > 0.0 { z_scale * 1e-12 } else { 1e-30 };
 
     for tri in tris {
@@ -1393,7 +1405,7 @@ fn step_aware_scientific(values: &[f64]) -> bool {
             step = step.min(diff);
         }
     }
-    step.is_finite() && step_decimals(step) > 6
+    step.is_finite() && step < 1e-6
 }
 
 /// Formats one colorbar value in inline math scientific notation exactly as configured today.
@@ -1883,7 +1895,7 @@ mod tests {
         let tiny_mid = polyline_midpoint(&[[0.0, 0.0], [5.0e-13, 0.0]]);
         assert_eq!(tiny_mid, Some([5.0e-13, 0.0]));
         assert!(!step_aware_scientific(&[f64::NAN, 1.0, 2.0]));
-        assert!(!step_aware_scientific(&[1.0, 1.0 + 1e-8]));
+        assert!(step_aware_scientific(&[1.0, 1.0 + 1e-8]));
 
         // Constant colorbar labels honor zero, sign, and mantissa rollover.
         assert_eq!(format_cb_scientific(0.0, 1), "0");

@@ -134,7 +134,19 @@ fn axis_fraction(value: f64, min: f64, max: f64, scale: Scale) -> Option<f64> {
         return None;
     }
     match scale {
-        Scale::Linear => Some((value - min) / (max - min)),
+        Scale::Linear => {
+            let span = max - min;
+            if span.is_finite() {
+                Some((value - min) / span)
+            } else {
+                let half_span = max * 0.5 - min * 0.5;
+                if half_span > 0.0 && half_span.is_finite() {
+                    Some((value * 0.5 - min * 0.5) / half_span)
+                } else {
+                    None
+                }
+            }
+        }
         Scale::Log10 => {
             if value <= 0.0 || min <= 0.0 || max <= 0.0 {
                 return None;
@@ -2866,7 +2878,7 @@ fn pad_range(lo: f64, hi: f64, scale: Scale, margin: f64) -> (f64, f64) {
     match scale {
         Scale::Linear => {
             let span = hi - lo;
-            if span.abs() <= lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE) * 1e-12 {
+            if span.is_finite() && span.abs() <= lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE) * 1e-12 {
                 let delta = if lo.abs() > 0.0 {
                     lo.abs() * 0.1
                 } else if hi.abs() > 0.0 {
@@ -2874,10 +2886,14 @@ fn pad_range(lo: f64, hi: f64, scale: Scale, margin: f64) -> (f64, f64) {
                 } else {
                     1.0
                 };
-                (lo - delta, hi + delta)
+                ((lo - delta).clamp(-f64::MAX, f64::MAX), (hi + delta).clamp(-f64::MAX, f64::MAX))
             } else {
-                let pad = span * margin;
-                (lo - pad, hi + pad)
+                let pad = if span.is_finite() {
+                    span * margin
+                } else {
+                    (hi * 0.5 - lo * 0.5) * (2.0 * margin)
+                };
+                ((lo - pad).clamp(-f64::MAX, f64::MAX), (hi + pad).clamp(-f64::MAX, f64::MAX))
             }
         }
         Scale::Log10 => {

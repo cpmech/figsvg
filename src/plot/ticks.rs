@@ -100,8 +100,13 @@ pub fn generate_ticks(min: f64, max: f64, scale: Scale, spec: &TickSpec, axis_px
 
 /// Computes a clean 1-2-2.5-5 nice step for a linear range `[min, max]`.
 fn linear_auto_ticks(min: f64, max: f64, target: usize) -> TickSet {
+    let denom = (target.saturating_sub(1).max(1)) as f64;
     let span = max - min;
-    let raw = span / (target.saturating_sub(1).max(1)) as f64;
+    let raw = if span.is_finite() {
+        span / denom
+    } else {
+        (max * 0.5 - min * 0.5) / (denom * 0.5)
+    };
     let exp = raw.log10().floor();
     let mag = 10.0_f64.powf(exp);
     let frac = raw / mag;
@@ -124,7 +129,7 @@ fn linear_auto_ticks(min: f64, max: f64, target: usize) -> TickSet {
 /// Generates ticks at integer multiples of `step` inside `[min, max]`.
 fn linear_step_ticks(min: f64, max: f64, step: f64, minor_step: Option<f64>, decimals: Option<usize>) -> TickSet {
     let eps = step * 1e-9;
-    let span_count = ((max - min) / step).abs();
+    let span_count = ((max / step) - (min / step)).abs();
     if !span_count.is_finite() || span_count > 500.0 {
         return TickSet::default();
     }
@@ -133,6 +138,9 @@ fn linear_step_ticks(min: f64, max: f64, step: f64, minor_step: Option<f64>, dec
     let mut values = Vec::new();
     for idx in start_idx..=end_idx {
         let mut v = idx as f64 * step;
+        if !v.is_finite() {
+            continue;
+        }
         if v.abs() < eps {
             v = 0.0;
         }
@@ -150,14 +158,14 @@ fn linear_step_ticks(min: f64, max: f64, step: f64, minor_step: Option<f64>, dec
             })
             .collect()
     } else {
-        let scientific = should_use_scientific(&values) || step_decimals(step) > 6;
+        let scientific = should_use_scientific(&values) || step < 1e-6;
         let labels = format_value_labels(&values, scientific);
         values.iter().zip(labels).map(|(&v, label)| Tick { value: v, label }).collect()
     };
 
     let mut minor = Vec::new();
     if let Some(ms) = minor_step {
-        if ms.is_finite() && ms > 0.0 && ((max - min) / ms) <= 400.0 {
+        if ms.is_finite() && ms > 0.0 && ((max / ms) - (min / ms)).abs() <= 400.0 {
             let m_eps = ms * 1e-9;
             let m_start = ((min - m_eps) / ms).ceil() as i64;
             let m_end = ((max + m_eps) / ms).floor() as i64;
@@ -330,7 +338,7 @@ fn should_use_scientific(values: &[f64]) -> bool {
 }
 
 /// Returns the decimal precision needed to display multiples of `step` cleanly.
-pub(crate) fn step_decimals(step: f64) -> usize {
+fn step_decimals(step: f64) -> usize {
     if step >= 1.0 {
         // Check if step has a fractional part (for example 2.5).
         let frac = (step - step.round()).abs();
@@ -381,7 +389,8 @@ pub(crate) fn format_value_labels(values: &[f64], scientific: bool) -> Vec<Strin
     if let Some(labels) = scientific_labels_between(values, step, 0, 9) {
         return labels;
     }
-    if let Some(labels) = fixed_labels_between(values, step, 7, 17) {
+    let fixed_start = if scientific { step_decimals(step) } else { 7 };
+    if let Some(labels) = fixed_labels_between(values, step, fixed_start, 17) {
         return labels;
     }
 
