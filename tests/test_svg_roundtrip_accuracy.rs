@@ -11,7 +11,7 @@ mod common;
 use std::f64::consts::PI;
 
 use common::assert_deterministic;
-use figsvg::{linspace, Axes, Color, STEEL_BLUE, TERRACOTTA};
+use figsvg::{linspace, sample_grid, Axes, Color, LineStyle, STEEL_BLUE, TERRACOTTA};
 
 #[derive(Clone, Copy, Debug)]
 struct SvgRect {
@@ -337,5 +337,333 @@ fn test_svg_roundtrip_analytic_curves_linear_log_inverted_and_twinx() {
         });
         verify_curve("twinx left exp(x)", &svg, TERRACOTTA, spec_left, &xs, f1, 5e-2, false);
         verify_curve("twinx right sin(2pi*x)", &svg, STEEL_BLUE, spec_right, &xs, f2, 3e-3, false);
+    }
+}
+
+/// Parses all closed polygon subpaths (`M x y L x y ... Z`) from every `<path d="..." ... />` in `svg`.
+fn extract_path_band_polygons(svg: &str) -> Vec<Vec<Vec<[f64; 2]>>> {
+    let mut bands = Vec::new();
+    for line in svg.lines() {
+        if !line.contains("<path ") {
+            continue;
+        }
+        let rest = line.split("d=\"").nth(1).expect("path d");
+        let d = rest.split('"').next().expect("d end");
+        let tokens: Vec<&str> = d.split_whitespace().collect();
+        let mut polys: Vec<Vec<[f64; 2]>> = Vec::new();
+        let mut current: Vec<[f64; 2]> = Vec::new();
+        let mut i = 0;
+        while i < tokens.len() {
+            match tokens[i] {
+                "M" => {
+                    if !current.is_empty() {
+                        polys.push(std::mem::take(&mut current));
+                    }
+                    let x: f64 = tokens[i + 1].parse().expect("M x");
+                    let y: f64 = tokens[i + 2].parse().expect("M y");
+                    current.push([x, y]);
+                    i += 3;
+                }
+                "L" => {
+                    let x: f64 = tokens[i + 1].parse().expect("L x");
+                    let y: f64 = tokens[i + 2].parse().expect("L y");
+                    current.push([x, y]);
+                    i += 3;
+                }
+                "Z" => {
+                    if !current.is_empty() {
+                        polys.push(std::mem::take(&mut current));
+                    }
+                    i += 1;
+                }
+                other => panic!("unexpected path command `{other}` in contour band"),
+            }
+        }
+        if !current.is_empty() {
+            polys.push(current);
+        }
+        bands.push(polys);
+    }
+    bands
+}
+
+/// Unsigned polygon area via the shoelace formula.
+fn polygon_area(pts: &[[f64; 2]]) -> f64 {
+    if pts.len() < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        sum += a[0] * b[1] - b[0] * a[1];
+    }
+    0.5 * sum.abs()
+}
+
+#[test]
+fn test_svg_roundtrip_contour_grid_saddle_tri_and_exact_band_areas() {
+    // 1. Exact linear field f(x, y) = x + y on [0, 1]^2 (rectilinear grid):
+    //    linear interpolation on triangles is exact, so isoline vertices AND shoelace band areas
+    //    must match analytic truth up to SVG 3-decimal coordinate rounding (~1e-4)!
+    {
+        let (xs, ys, zs) = sample_grid(0.0, 1.0, 0.0, 1.0, 9, 9, |x, y| x + y);
+        let levels = [0.0, 0.5, 1.0, 1.5, 2.0];
+        let expected_areas = [0.125, 0.375, 0.375, 0.125];
+        let sel_color = Color::new(0xbb, 0x22, 0x33);
+        let spec = AxisSpec {
+            xmin: 0.0,
+            xmax: 1.0,
+            ymin: 0.0,
+            ymax: 1.0,
+            log_x: false,
+            log_y: false,
+            invert_x: false,
+            invert_y: false,
+        };
+        let svg = assert_deterministic(|| {
+            let mut ax = Axes::new();
+            ax.range(0.0, 1.0, 0.0, 1.0).equal_axes(true);
+            ax.contour(&xs, &ys, &zs)
+                .levels(&levels)
+                .filled(true)
+                .lines(true)
+                .selected_level(1.0)
+                .selected_style(sel_color, 1.8, LineStyle::Solid)
+                .colorbar(false);
+            ax.finish(420.0, 360.0)
+        });
+        let rect = extract_clip_rect(&svg);
+
+        // Selected isoline x + y = 1.0 must be exact to SVG rounding.
+        let iso = extract_curve_vertices(&svg, sel_color);
+        assert!(iso.len() >= 8);
+        let mut max_iso_err = 0.0_f64;
+        for &[px, py] in &iso {
+            let (x, y) = spec.unproject(rect, px, py);
+            max_iso_err = max_iso_err.max((x + y - 1.0).abs());
+        }
+        assert!(max_iso_err < 1e-4, "linear contour isoline error {max_iso_err:.3e}");
+
+        // Every filled band <path> must match exact analytic area and partition of unity (= 1.0).
+        let bands = extract_path_band_polygons(&svg);
+        assert_eq!(bands.len(), 4, "expected 4 filled bands, got {}", bands.len());
+        let mut total_area = 0.0;
+        let mut max_area_err = 0.0_f64;
+        let mut max_band_violation = 0.0_f64;
+        for (b_idx, polys) in bands.iter().enumerate() {
+            let lo = levels[b_idx];
+            let hi = levels[b_idx + 1];
+            let mut band_area = 0.0;
+            for poly in polys {
+                let data_poly: Vec<[f64; 2]> = poly
+                    .iter()
+                    .map(|&[px, py]| {
+                        let (x, y) = spec.unproject(rect, px, py);
+                        let z = x + y;
+                        if z < lo {
+                            max_band_violation = max_band_violation.max(lo - z);
+                        } else if z > hi {
+                            max_band_violation = max_band_violation.max(z - hi);
+                        }
+                        [x, y]
+                    })
+                    .collect();
+                band_area += polygon_area(&data_poly);
+            }
+            total_area += band_area;
+            max_area_err = max_area_err.max((band_area - expected_areas[b_idx]).abs());
+        }
+        println!(
+            "  [contour]   {:<28} bands={}  max_iso_err={:.3e}  max_area_err={:.3e}  total_area={:.6}",
+            "grid linear x+y (areas)",
+            bands.len(),
+            max_iso_err,
+            max_area_err,
+            total_area
+        );
+        assert!(max_band_violation < 1e-4, "band value violation {max_band_violation:.3e}");
+        assert!(max_area_err < 1e-4, "band area error {max_area_err:.3e}");
+        assert!((total_area - 1.0).abs() < 1e-4, "partition of unity violated: {total_area:.6}");
+    }
+
+    // 2. Saddle field f(x, y) = x^2 - y^2 on [-2, 2]^2 (tests bilinear center decomposition at saddle (0,0)):
+    //    selected isoline z = 0 must lie on y = +-x across all 4 quadrants.
+    {
+        let (xs, ys, zs) = sample_grid(-2.0, 2.0, -2.0, 2.0, 25, 25, |x, y| x * x - y * y);
+        let sel_color = Color::new(0xaa, 0x11, 0x22);
+        let spec = AxisSpec {
+            xmin: -2.0,
+            xmax: 2.0,
+            ymin: -2.0,
+            ymax: 2.0,
+            log_x: false,
+            log_y: false,
+            invert_x: false,
+            invert_y: false,
+        };
+        let svg = assert_deterministic(|| {
+            let mut ax = Axes::new();
+            ax.range(-2.0, 2.0, -2.0, 2.0).equal_axes(true);
+            ax.contour(&xs, &ys, &zs)
+                .levels(&[-4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0])
+                .filled(true)
+                .lines(true)
+                .selected_level(0.0)
+                .selected_style(sel_color, 1.8, LineStyle::Solid)
+                .colorbar(false);
+            ax.finish(420.0, 360.0)
+        });
+        let rect = extract_clip_rect(&svg);
+        let iso = extract_curve_vertices(&svg, sel_color);
+        assert!(iso.len() >= 30);
+        let mut max_err = 0.0_f64;
+        let mut quads = [false; 4];
+        for &[px, py] in &iso {
+            let (x, y) = spec.unproject(rect, px, py);
+            max_err = max_err.max((x * x - y * y).abs());
+            if x.abs() > 0.2 && y.abs() > 0.2 {
+                quads[usize::from(x < 0.0) + 2 * usize::from(y < 0.0)] = true;
+            }
+        }
+        println!(
+            "  [contour]   {:<28} n={:<3}    max_|x^2-y^2|={:.3e}  quads={:?}",
+            "grid saddle x^2-y^2=0",
+            iso.len(),
+            max_err,
+            quads
+        );
+        assert!(max_err < 1e-3, "saddle z=0 isoline error {max_err:.3e}");
+        assert!(quads.iter().all(|&q| q), "saddle asymptotes must span all 4 quadrants: {quads:?}");
+    }
+
+    // 3. Analytic quadratic bowl f(x, y) = x^2 + y^2 on [-2, 2]^2 (41x41 grid):
+    //    selected circle z = 2.0 (radius sqrt(2)) and filled band containment.
+    {
+        let (xs, ys, zs) = sample_grid(-2.0, 2.0, -2.0, 2.0, 41, 41, |x, y| x * x + y * y);
+        let levels = [0.0, 1.0, 2.0, 3.0, 4.0, 8.0];
+        let sel_color = Color::new(0x11, 0x66, 0xaa);
+        let spec = AxisSpec {
+            xmin: -2.0,
+            xmax: 2.0,
+            ymin: -2.0,
+            ymax: 2.0,
+            log_x: false,
+            log_y: false,
+            invert_x: false,
+            invert_y: false,
+        };
+        let svg = assert_deterministic(|| {
+            let mut ax = Axes::new();
+            ax.range(-2.0, 2.0, -2.0, 2.0).equal_axes(true);
+            ax.contour(&xs, &ys, &zs)
+                .levels(&levels)
+                .filled(true)
+                .lines(true)
+                .selected_level(2.0)
+                .selected_style(sel_color, 1.8, LineStyle::Solid)
+                .colorbar(false);
+            ax.finish(420.0, 360.0)
+        });
+        let rect = extract_clip_rect(&svg);
+        let iso = extract_curve_vertices(&svg, sel_color);
+        assert!(iso.len() >= 40);
+        let mut max_r_err = 0.0_f64;
+        for &[px, py] in &iso {
+            let (x, y) = spec.unproject(rect, px, py);
+            max_r_err = max_r_err.max((x.hypot(y) - 2.0_f64.sqrt()).abs());
+        }
+        // Area inside circle r = sqrt(2) is pi * r^2 = 2*pi; verify bands [0, 1] + [1, 2] match 2*pi within grid h^2!
+        let bands = extract_path_band_polygons(&svg);
+        assert_eq!(bands.len(), 5);
+        let mut area_inside_r2 = 0.0;
+        for polys in &bands[0..2] {
+            for poly in polys {
+                let data_poly: Vec<[f64; 2]> = poly
+                    .iter()
+                    .map(|&[px, py]| {
+                        let (x, y) = spec.unproject(rect, px, py);
+                        [x, y]
+                    })
+                    .collect();
+                area_inside_r2 += polygon_area(&data_poly);
+            }
+        }
+        let area_err = (area_inside_r2 - 2.0 * PI).abs();
+        println!(
+            "  [contour]   {:<28} n={:<3}    max_r_err={:.3e}    area_err={:.3e}",
+            "grid circle x^2+y^2=2",
+            iso.len(),
+            max_r_err,
+            area_err
+        );
+        assert!(max_r_err < 5e-3, "circle radius error {max_r_err:.3e}");
+        assert!(area_err < 0.02, "circle area error {area_err:.3e}");
+    }
+
+    // 4. Unstructured triangulated FEM mesh with exact linear field f(x, y) = 2x + 3y - 1:
+    //    exact isoline + exact total mesh area via SVG round-trip.
+    {
+        let xs = [0.0, 1.0, 2.0, 0.5, 1.5, 1.0];
+        let ys = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0];
+        let zs: Vec<f64> = xs.iter().zip(&ys).map(|(&x, &y)| 2.0 * x + 3.0 * y - 1.0).collect();
+        let tris = [[0, 1, 3], [1, 4, 3], [1, 2, 4], [3, 4, 5]];
+        let true_mesh_area = 2.0; // triangle base 2 (y=0), apex (1, 2) -> area = 0.5 * 2 * 2 = 2.0
+        let levels = [-1.0, 1.0, 3.0, 5.0, 7.0];
+        let sel_color = Color::new(0xcc, 0x44, 0x00);
+        let spec = AxisSpec {
+            xmin: 0.0,
+            xmax: 2.0,
+            ymin: 0.0,
+            ymax: 2.0,
+            log_x: false,
+            log_y: false,
+            invert_x: false,
+            invert_y: false,
+        };
+        let svg = assert_deterministic(|| {
+            let mut ax = Axes::new();
+            ax.range(0.0, 2.0, 0.0, 2.0).equal_axes(true);
+            ax.contour_tri(&xs, &ys, &zs, &tris)
+                .levels(&levels)
+                .filled(true)
+                .lines(true)
+                .selected_level(3.0)
+                .selected_style(sel_color, 1.8, LineStyle::Solid)
+                .colorbar(false);
+            ax.finish(420.0, 360.0)
+        });
+        let rect = extract_clip_rect(&svg);
+        let iso = extract_curve_vertices(&svg, sel_color);
+        assert!(iso.len() >= 2);
+        let mut max_iso_err = 0.0_f64;
+        for &[px, py] in &iso {
+            let (x, y) = spec.unproject(rect, px, py);
+            max_iso_err = max_iso_err.max((2.0 * x + 3.0 * y - 1.0 - 3.0).abs());
+        }
+        let bands = extract_path_band_polygons(&svg);
+        let mut total_area = 0.0;
+        for polys in &bands {
+            for poly in polys {
+                let data_poly: Vec<[f64; 2]> = poly
+                    .iter()
+                    .map(|&[px, py]| {
+                        let (x, y) = spec.unproject(rect, px, py);
+                        [x, y]
+                    })
+                    .collect();
+                total_area += polygon_area(&data_poly);
+            }
+        }
+        let area_err = (total_area - true_mesh_area).abs();
+        println!(
+            "  [contour]   {:<28} bands={}  max_iso_err={:.3e}  area_err={:.3e}",
+            "tri mesh 2x+3y-1",
+            bands.len(),
+            max_iso_err,
+            area_err
+        );
+        assert!(max_iso_err < 5e-4, "tri mesh isoline error {max_iso_err:.3e}");
+        assert!(area_err < 5e-4, "tri mesh total area error {area_err:.3e}");
     }
 }
