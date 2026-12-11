@@ -431,9 +431,12 @@ impl ContourPlot {
     }
 
     /// Computes shared contour levels across multiple contour panels (for [`Figure::shared_colorbar`](crate::Figure::shared_colorbar)).
+    ///
+    /// The first contour in panel order that sets explicit levels provides the shared list. Without
+    /// explicit levels, the list is computed over the union of all scalar bounds.
     pub(crate) fn unified_levels(primary: &Self, all: &[&Self]) -> Vec<f64> {
-        if primary.has_explicit_levels() {
-            return primary.resolved_levels();
+        if let Some(contour) = all.iter().find(|c| c.has_explicit_levels()) {
+            return contour.resolved_levels();
         }
         let mut zlo = f64::INFINITY;
         let mut zhi = f64::NEG_INFINITY;
@@ -691,8 +694,8 @@ impl ContourPlot {
     pub(crate) fn render_field(&self, canvas: &mut Canvas, map: &DataMap, override_levels: Option<&[f64]>) {
         let owned;
         let levels = match override_levels {
-            Some(l) if !self.has_explicit_levels() => l,
-            _ => {
+            Some(l) => l,
+            None => {
                 owned = self.resolved_levels();
                 &owned
             }

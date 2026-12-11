@@ -226,8 +226,12 @@ impl Figure {
         self
     }
 
-    /// Replaces per-panel contour colorbars with one shared figure-level colorbar placed at `pos`
-    /// and unifies auto-computed contour levels across all panels.
+    /// Replaces per-panel contour colorbars with one shared figure-level colorbar placed at `pos`.
+    ///
+    /// If any contour sets explicit levels, the first such contour in panel order provides the
+    /// shared levels; otherwise the levels are auto-computed over the union of all z ranges. Every
+    /// panel, including panels that set their own explicit levels, renders its bands with the
+    /// shared levels while the figure colorbar is active.
     pub fn shared_colorbar(&mut self, pos: ColorbarPos) -> &mut Self {
         self.shared_colorbar = Some(pos);
         self
