@@ -1,0 +1,31 @@
+//! Pure-Rust publication plotting built directly on [`Canvas`](crate::Canvas).
+//!
+//! Provides single-panel [`Axes`], multi-panel [`Figure`] layouts, line and scatter series
+//! ([`LinePlot`]), shaded bands ([`FillBetween`]), bar charts ([`BarPlot`]), histograms
+//! ([`Histogram`]), 2D grid and triangulated contours ([`ContourPlot`], [`Colormap`]),
+//! reference lines ([`RefLine`]), slope icons ([`SlopeIcon`]), magnified insets ([`InsetSpec`]),
+//! automatic nice ticks ([`TickSpec`], [`Scale`]), and least-overlap legends ([`Legend`], [`LegendPos`]).
+
+pub mod axes;
+pub mod bar;
+pub mod colormap;
+pub mod contour;
+pub mod figure;
+pub mod hist;
+pub mod inset;
+pub mod legend;
+pub mod series;
+pub mod slope_icon;
+pub mod ticks;
+
+pub use axes::{Axes, DataMap, FrameSpines, PlotArrow, PlotText};
+pub use bar::{BarLabelPos, BarPlot};
+pub use colormap::Colormap;
+pub use contour::ContourPlot;
+pub use figure::Figure;
+pub use hist::{BinSpec, HistStyle, Histogram};
+pub use inset::InsetSpec;
+pub use legend::{Legend, LegendEntry, LegendPos, LegendSwatch};
+pub use series::{FillBetween, LinePlot, RayEndpoint, RefLine};
+pub use slope_icon::SlopeIcon;
+pub use ticks::{generate_ticks, Scale, Tick, TickSet, TickSpec};

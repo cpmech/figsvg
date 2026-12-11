@@ -1,0 +1,135 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn figsvg_bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_figsvg"))
+}
+
+#[test]
+fn cli_schema_outputs_valid_spec_reference() {
+    let out = figsvg_bin().arg("schema").output().expect("run figsvg schema");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).expect("utf8");
+    assert!(stdout.contains("figsvg-v2-spec"));
+    assert!(stdout.contains("\"panels\""));
+}
+
+#[test]
+fn cli_render_stdin_produces_deterministic_svg() {
+    let spec = r#"{
+        "width": 360,
+        "height": 220,
+        "panels": [{
+            "xlabel": "$x$",
+            "ylabel": "$y$",
+            "grid": true,
+            "legend": "best",
+            "series": [
+                {"type": "line", "x": [0, 1, 2], "y": [0, 1, 4], "label": "$x^2$"}
+            ]
+        }]
+    }"#;
+
+    let run_once = || -> Vec<u8> {
+        let mut child = figsvg_bin()
+            .arg("render")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn figsvg render");
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(spec.as_bytes()).expect("write stdin");
+        }
+        let out = child.wait_with_output().expect("wait figsvg render");
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+
+    let a = run_once();
+    let b = run_once();
+    assert_eq!(a, b);
+    let svg = String::from_utf8(a).expect("utf8");
+    assert!(svg.starts_with("<svg"));
+    assert!(svg.contains("<polyline"));
+    assert!(svg.ends_with("</svg>\n"));
+}
+
+#[test]
+fn cli_plot_csv_and_render_with_csv_file_work() {
+    let dir = std::env::temp_dir().join(format!("figsvg_cli_test_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let csv_path = dir.join("data.csv");
+    let out_plot = dir.join("plot.svg");
+    let spec_path = dir.join("spec.json");
+    let out_render = dir.join("render.svg");
+
+    std::fs::write(&csv_path, "strain,stress_a,stress_b\n0.0,0.0,0.0\n0.5,42.0,35.0\n1.0,78.0,61.0\n").expect("write csv");
+
+    let out = figsvg_bin()
+        .args([
+            "plot",
+            csv_path.to_str().expect("path"),
+            "--x",
+            "strain",
+            "--y",
+            "stress_a,stress_b",
+            "--xlabel",
+            "Strain $\\varepsilon$",
+            "--ylabel",
+            "Stress $\\sigma$",
+            "--grid",
+            "--open-frame",
+            "--legend",
+            "best",
+            "-o",
+            out_plot.to_str().expect("path"),
+        ])
+        .output()
+        .expect("run figsvg plot");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let svg_plot = std::fs::read_to_string(&out_plot).expect("read plot svg");
+    assert!(svg_plot.contains("<svg") && svg_plot.contains("stress_a") && svg_plot.contains("stress_b"));
+
+    let spec = r#"{
+        "width": 380,
+        "height": 240,
+        "panels": [{
+            "xlabel": "$\\varepsilon$",
+            "ylabel": "$\\sigma$",
+            "legend": "best",
+            "series": [
+                {"type": "line", "csv": "data.csv", "x_col": "strain", "y_col": "stress_a", "label": "Model A"}
+            ]
+        }]
+    }"#;
+    std::fs::write(&spec_path, spec).expect("write spec");
+
+    let out2 = figsvg_bin()
+        .args(["render", spec_path.to_str().expect("path"), "-o", out_render.to_str().expect("path")])
+        .output()
+        .expect("run figsvg render file");
+    assert!(out2.status.success(), "stderr: {}", String::from_utf8_lossy(&out2.stderr));
+    let svg_render = std::fs::read_to_string(&out_render).expect("read render svg");
+    assert!(svg_render.contains("<svg") && svg_render.contains("Model A"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_reports_error_on_invalid_json() {
+    let mut child = figsvg_bin()
+        .arg("render")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(b"{invalid json").expect("write");
+    }
+    let out = child.wait_with_output().expect("wait");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("figsvg error:"));
+}

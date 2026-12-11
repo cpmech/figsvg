@@ -1,0 +1,827 @@
+//! Clean-room 2D contour plots for rectilinear grids and triangulated FEM meshes.
+//!
+//! Rectilinear grid cells are decomposed into four triangles around each cell's bilinear
+//! midpoint, eliminating saddle ambiguity and letting both rectilinear grids and arbitrary
+//! triangulated meshes share one watertight triangle iso-band clipper and iso-line chainer.
+
+use std::collections::BTreeMap;
+
+use crate::canvas::{Anchor, Canvas};
+use crate::geom::{Pt, Rect};
+use crate::math::estimate_rich_width;
+use crate::plot::axes::DataMap;
+use crate::plot::colormap::Colormap;
+use crate::style::{Color, LineStyle, Stroke, CURVE_PX, GRAY_MID, HAIRLINE_PX, LABEL_PX, MEDIUM_PX, TICK_PX};
+
+/// Source scalar field geometry for a [`ContourPlot`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ContourSource {
+    /// Rectilinear grid: `zs` is row-major of length `ys.len() * xs.len()`.
+    Grid { xs: Vec<f64>, ys: Vec<f64>, zs: Vec<f64> },
+    /// Unstructured triangulation: vertex coordinates `(xs, ys)`, scalar values `zs`, and triangles.
+    Tri {
+        xs: Vec<f64>,
+        ys: Vec<f64>,
+        zs: Vec<f64>,
+        triangles: Vec<[usize; 3]>,
+    },
+}
+
+/// A 2D scalar-field contour plot with optional filled bands, contour lines, highlighted
+/// selected level, inline labels, triangulation wireframe, and colorbar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContourPlot {
+    pub(crate) source: ContourSource,
+    pub(crate) levels: Vec<f64>,
+    pub(crate) num_levels: usize,
+    pub(crate) colormap: Colormap,
+    pub(crate) filled: bool,
+    pub(crate) fill_alpha: f64,
+    pub(crate) lines: bool,
+    pub(crate) line_stroke: Stroke,
+    pub(crate) inline_labels: bool,
+    pub(crate) label_font_size: f64,
+    pub(crate) selected_level: Option<f64>,
+    pub(crate) selected_stroke: Stroke,
+    pub(crate) colorbar: bool,
+    pub(crate) colorbar_label: String,
+    pub(crate) show_mesh: bool,
+    pub(crate) mesh_stroke: Stroke,
+}
+
+impl ContourPlot {
+    /// Creates a contour plot on a rectilinear grid `(xs, ys)` with row-major `zs[iy * nx + ix]`.
+    pub fn from_grid(xs: &[f64], ys: &[f64], zs: &[f64]) -> Self {
+        Self::with_source(ContourSource::Grid {
+            xs: xs.to_vec(),
+            ys: ys.to_vec(),
+            zs: zs.to_vec(),
+        })
+    }
+
+    /// Creates a contour plot on an unstructured triangulation `(xs, ys, zs, triangles)`.
+    pub fn from_tri(xs: &[f64], ys: &[f64], zs: &[f64], triangles: &[[usize; 3]]) -> Self {
+        Self::with_source(ContourSource::Tri {
+            xs: xs.to_vec(),
+            ys: ys.to_vec(),
+            zs: zs.to_vec(),
+            triangles: triangles.to_vec(),
+        })
+    }
+
+    fn with_source(source: ContourSource) -> Self {
+        Self {
+            source,
+            levels: Vec::new(),
+            num_levels: 10,
+            colormap: Colormap::CoolWarm,
+            filled: true,
+            fill_alpha: 1.0,
+            lines: true,
+            line_stroke: Stroke::hairline().with_color(Color::BLACK).with_width(0.65),
+            inline_labels: false,
+            label_font_size: 8.0,
+            selected_level: None,
+            selected_stroke: Stroke::curve(Color::BLACK).with_width(CURVE_PX),
+            colorbar: true,
+            colorbar_label: String::new(),
+            show_mesh: false,
+            mesh_stroke: Stroke::hairline().with_color(GRAY_MID).with_width(0.45),
+        }
+    }
+
+    /// Sets explicit contour levels (sorted and deduplicated automatically at render time).
+    pub fn levels(&mut self, levels: &[f64]) -> &mut Self {
+        self.levels = levels.to_vec();
+        self
+    }
+
+    /// Sets the target number of automatic contour levels (default `10`).
+    pub fn num_levels(&mut self, count: usize) -> &mut Self {
+        self.num_levels = count.clamp(2, 40);
+        self
+    }
+
+    /// Sets the colormap used for filled bands and colorbar.
+    pub fn colormap(&mut self, cmap: Colormap) -> &mut Self {
+        self.colormap = cmap;
+        self
+    }
+
+    /// Enables or disables filled iso-bands (default `true`).
+    pub fn filled(&mut self, flag: bool) -> &mut Self {
+        self.filled = flag;
+        self
+    }
+
+    /// Sets the opacity of filled iso-bands in `[0, 1]`.
+    pub fn fill_alpha(&mut self, alpha: f64) -> &mut Self {
+        if alpha.is_finite() {
+            self.fill_alpha = alpha.clamp(0.0, 1.0);
+        }
+        self
+    }
+
+    /// Enables or disables iso-contour lines (default `true`).
+    pub fn lines(&mut self, flag: bool) -> &mut Self {
+        self.lines = flag;
+        self
+    }
+
+    /// Sets the stroke for regular iso-contour lines.
+    pub fn line_stroke(&mut self, stroke: Stroke) -> &mut Self {
+        self.line_stroke = stroke;
+        self
+    }
+
+    /// Sets the color of regular iso-contour lines.
+    pub fn line_color(&mut self, color: Color) -> &mut Self {
+        self.line_stroke = self.line_stroke.with_color(color);
+        self
+    }
+
+    /// Enables or disables inline level labels along contour lines (default `false`).
+    pub fn inline_labels(&mut self, flag: bool) -> &mut Self {
+        self.inline_labels = flag;
+        self
+    }
+
+    /// Highlights a specific contour level (for example `0.0` for a yield surface `f = 0`).
+    pub fn selected_level(&mut self, level: f64) -> &mut Self {
+        self.selected_level = level.is_finite().then_some(level);
+        self
+    }
+
+    /// Sets the stroke used to draw the highlighted [`selected_level`](Self::selected_level).
+    pub fn selected_stroke(&mut self, stroke: Stroke) -> &mut Self {
+        self.selected_stroke = stroke;
+        self
+    }
+
+    /// Sets the color and width of the highlighted selected level.
+    pub fn selected_style(&mut self, color: Color, width_px: f64, style: LineStyle) -> &mut Self {
+        self.selected_stroke = Stroke::curve(color).with_width(width_px).with_style(style);
+        self
+    }
+
+    /// Enables or disables the colorbar alongside the plot (default `true` when `filled`).
+    pub fn colorbar(&mut self, flag: bool) -> &mut Self {
+        self.colorbar = flag;
+        self
+    }
+
+    /// Sets the label drawn beside the colorbar (supports inline `$...$` math).
+    pub fn colorbar_label(&mut self, label: &str) -> &mut Self {
+        self.colorbar_label = label.to_string();
+        self
+    }
+
+    /// Draws the triangulation edges over the contour (for `from_tri` meshes).
+    pub fn show_mesh(&mut self, flag: bool) -> &mut Self {
+        self.show_mesh = flag;
+        self
+    }
+
+    /// Sets the stroke for triangulation mesh edges.
+    pub fn mesh_stroke(&mut self, stroke: Stroke) -> &mut Self {
+        self.mesh_stroke = stroke;
+        self
+    }
+
+    /// Returns the spatial `(xmin, xmax, ymin, ymax)` data bounds of this contour field.
+    pub(crate) fn xy_bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        let (xs, ys) = match &self.source {
+            ContourSource::Grid { xs, ys, .. } | ContourSource::Tri { xs, ys, .. } => (xs, ys),
+        };
+        let mut xlo = f64::INFINITY;
+        let mut xhi = f64::NEG_INFINITY;
+        let mut ylo = f64::INFINITY;
+        let mut yhi = f64::NEG_INFINITY;
+        for &x in xs {
+            if x.is_finite() {
+                xlo = xlo.min(x);
+                xhi = xhi.max(x);
+            }
+        }
+        for &y in ys {
+            if y.is_finite() {
+                ylo = ylo.min(y);
+                yhi = yhi.max(y);
+            }
+        }
+        if xlo.is_finite() && xhi.is_finite() && ylo.is_finite() && yhi.is_finite() {
+            Some((xlo, xhi, ylo, yhi))
+        } else {
+            None
+        }
+    }
+
+    /// Returns whether this contour needs a colorbar on the right of the plot.
+    pub(crate) fn wants_colorbar(&self) -> bool {
+        self.colorbar && self.filled
+    }
+
+    /// Estimates the right-margin pixel width required for the colorbar, ticks, and label.
+    pub(crate) fn colorbar_margin_px(&self) -> f64 {
+        if !self.wants_colorbar() {
+            return 0.0;
+        }
+        let levels = self.resolved_levels();
+        let max_tick_w = levels
+            .iter()
+            .map(|&v| estimate_rich_width(&format_level(v), TICK_PX))
+            .fold(18.0_f64, f64::max);
+        let label_w = if self.colorbar_label.is_empty() { 0.0 } else { LABEL_PX * 1.45 + 4.0 };
+        // gap (10) + bar (12) + tick (3.5) + gap (3) + ticks + label
+        10.0 + 12.0 + 6.5 + max_tick_w + label_w
+    }
+
+    /// Resolves sorted, strictly increasing contour levels.
+    pub(crate) fn resolved_levels(&self) -> Vec<f64> {
+        if !self.levels.is_empty() {
+            let mut lv: Vec<f64> = self.levels.iter().copied().filter(|v| v.is_finite()).collect();
+            lv.sort_by(|a, b| a.total_cmp(b));
+            lv.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+            return lv;
+        }
+        let zs = match &self.source {
+            ContourSource::Grid { zs, .. } | ContourSource::Tri { zs, .. } => zs,
+        };
+        let mut zlo = f64::INFINITY;
+        let mut zhi = f64::NEG_INFINITY;
+        for &z in zs {
+            if z.is_finite() {
+                zlo = zlo.min(z);
+                zhi = zhi.max(z);
+            }
+        }
+        if !zlo.is_finite() || !zhi.is_finite() || (zhi - zlo).abs() < 1e-15 {
+            return Vec::new();
+        }
+        nice_levels(zlo, zhi, self.num_levels)
+    }
+
+    /// Builds the unified list of triangles `(x, y, z)` representing this scalar field.
+    fn triangles(&self) -> Vec<[Vert; 3]> {
+        match &self.source {
+            ContourSource::Grid { xs, ys, zs } => {
+                let nx = xs.len();
+                let ny = ys.len();
+                if nx < 2 || ny < 2 || zs.len() < nx * ny {
+                    return Vec::new();
+                }
+                let mut tris = Vec::with_capacity((nx - 1) * (ny - 1) * 4);
+                for iy in 0..(ny - 1) {
+                    let y0 = ys[iy];
+                    let y1 = ys[iy + 1];
+                    for ix in 0..(nx - 1) {
+                        let x0 = xs[ix];
+                        let x1 = xs[ix + 1];
+                        let z0 = zs[iy * nx + ix];
+                        let z1 = zs[iy * nx + ix + 1];
+                        let z2 = zs[(iy + 1) * nx + ix + 1];
+                        let z3 = zs[(iy + 1) * nx + ix];
+                        if ![x0, x1, y0, y1, z0, z1, z2, z3].iter().all(|v| v.is_finite()) {
+                            continue;
+                        }
+                        let v0 = Vert { x: x0, y: y0, z: z0 };
+                        let v1 = Vert { x: x1, y: y0, z: z1 };
+                        let v2 = Vert { x: x1, y: y1, z: z2 };
+                        let v3 = Vert { x: x0, y: y1, z: z3 };
+                        let vc = Vert {
+                            x: 0.5 * (x0 + x1),
+                            y: 0.5 * (y0 + y1),
+                            z: 0.25 * (z0 + z1 + z2 + z3),
+                        };
+                        tris.push([v0, v1, vc]);
+                        tris.push([v1, v2, vc]);
+                        tris.push([v2, v3, vc]);
+                        tris.push([v3, v0, vc]);
+                    }
+                }
+                tris
+            }
+            ContourSource::Tri { xs, ys, zs, triangles } => {
+                let n = xs.len().min(ys.len()).min(zs.len());
+                let mut tris = Vec::with_capacity(triangles.len());
+                for &[i0, i1, i2] in triangles {
+                    if i0 >= n || i1 >= n || i2 >= n {
+                        continue;
+                    }
+                    let v0 = Vert {
+                        x: xs[i0],
+                        y: ys[i0],
+                        z: zs[i0],
+                    };
+                    let v1 = Vert {
+                        x: xs[i1],
+                        y: ys[i1],
+                        z: zs[i1],
+                    };
+                    let v2 = Vert {
+                        x: xs[i2],
+                        y: ys[i2],
+                        z: zs[i2],
+                    };
+                    if v0.is_finite() && v1.is_finite() && v2.is_finite() {
+                        tris.push([v0, v1, v2]);
+                    }
+                }
+                tris
+            }
+        }
+    }
+
+    /// Renders filled bands, mesh wireframe, contour lines, selected level, and inline labels inside the clipped plot region.
+    pub(crate) fn render_field(&self, canvas: &mut Canvas, map: &DataMap) {
+        let levels = self.resolved_levels();
+        if levels.len() < 2 {
+            return;
+        }
+        let tris = self.triangles();
+        if tris.is_empty() {
+            return;
+        }
+
+        // 1. Filled iso-bands.
+        if self.filled {
+            let n_bands = levels.len() - 1;
+            for band in 0..n_bands {
+                let lo = levels[band];
+                let hi = levels[band + 1];
+                let t = (band as f64 + 0.5) / n_bands as f64;
+                let color = self.colormap.sample(t);
+                let fill = Some(color.fill_alpha(self.fill_alpha));
+                // A subtle matching micro-stroke eliminates SVG anti-aliasing seams between adjacent cells.
+                let seam = Stroke::hairline().with_color(color).with_width(0.35).with_opacity(self.fill_alpha);
+                let is_top_band = band + 1 == n_bands;
+                for tri in &tris {
+                    if let Some(poly) = clip_triangle_band(tri, lo, hi, is_top_band) {
+                        let pts: Vec<Pt> = poly.iter().filter_map(|v| map.to_px(v.x, v.y)).collect();
+                        if pts.len() >= 3 {
+                            canvas.polygon(&pts, &seam, fill);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Optional triangulation mesh edges.
+        if self.show_mesh {
+            if let ContourSource::Tri { xs, ys, triangles, .. } = &self.source {
+                let n = xs.len().min(ys.len());
+                let mut edges: BTreeMap<(usize, usize), ()> = BTreeMap::new();
+                for &[a, b, c] in triangles {
+                    if a >= n || b >= n || c >= n {
+                        continue;
+                    }
+                    for (u, v) in [(a, b), (b, c), (c, a)] {
+                        let key = if u < v { (u, v) } else { (v, u) };
+                        edges.insert(key, ());
+                    }
+                }
+                for (u, v) in edges.keys() {
+                    if let (Some(p0), Some(p1)) = (map.to_px(xs[*u], ys[*u]), map.to_px(xs[*v], ys[*v])) {
+                        canvas.line(p0, p1, &self.mesh_stroke);
+                    }
+                }
+            }
+        }
+
+        // 3. Iso-contour lines + optional inline labels.
+        let mut label_anchors: Vec<(Pt, String)> = Vec::new();
+        if self.lines {
+            let tol = contour_chain_tol(map);
+            for &level in &levels {
+                if self.selected_level.is_some_and(|sel| (sel - level).abs() < 1e-12) {
+                    continue;
+                }
+                let chains = extract_isoline_chains(&tris, level, tol);
+                let mut best_label_pt: Option<(f64, Pt)> = None;
+                for chain in &chains {
+                    let pts: Vec<Pt> = chain.iter().filter_map(|&[x, y]| map.to_px(x, y)).collect();
+                    if pts.len() >= 2 {
+                        canvas.polyline(&pts, &self.line_stroke);
+                        if self.inline_labels {
+                            let len = polyline_length(&pts);
+                            if len >= 42.0 && best_label_pt.is_none_or(|(bl, _)| len > bl) {
+                                if let Some(mid) = polyline_midpoint(&pts) {
+                                    let padded = map.plot_rect().inset(14.0, 10.0, 14.0, 10.0);
+                                    if padded.contains(mid) {
+                                        best_label_pt = Some((len, mid));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((_, pt)) = best_label_pt {
+                    label_anchors.push((pt, format_level(level)));
+                }
+            }
+        }
+
+        // 4. Highlighted selected level (drawn on top of regular contour lines).
+        if let Some(sel) = self.selected_level {
+            let tol = contour_chain_tol(map);
+            let chains = extract_isoline_chains(&tris, sel, tol);
+            for chain in &chains {
+                let pts: Vec<Pt> = chain.iter().filter_map(|&[x, y]| map.to_px(x, y)).collect();
+                if pts.len() >= 2 {
+                    canvas.polyline(&pts, &self.selected_stroke);
+                }
+            }
+        }
+
+        // 5. Inline level labels with clean white pill halos (spaced to avoid overlaps).
+        if self.inline_labels {
+            let mut placed: Vec<Pt> = Vec::new();
+            for (pt, text) in label_anchors {
+                if placed.iter().any(|&p| (p[0] - pt[0]).hypot(p[1] - pt[1]) < 24.0) {
+                    continue;
+                }
+                let w = estimate_rich_width(&text, self.label_font_size) + 4.0;
+                let h = self.label_font_size * 1.15;
+                canvas.rounded_rect(
+                    pt[0] - w * 0.5,
+                    pt[1] - h * 0.5,
+                    w,
+                    h,
+                    2.0,
+                    &Stroke::none(),
+                    Some(Color::WHITE.fill_alpha(0.88)),
+                );
+                canvas.rich_text(
+                    &text,
+                    [pt[0], pt[1] + self.label_font_size * 0.30],
+                    self.label_font_size,
+                    Anchor::MiddleBaseline,
+                    Color::BLACK,
+                );
+                placed.push(pt);
+            }
+        }
+    }
+
+    /// Draws the vertical colorbar to the right of `plot_rect`.
+    pub(crate) fn render_colorbar(&self, canvas: &mut Canvas, plot_rect: Rect) {
+        if !self.wants_colorbar() {
+            return;
+        }
+        let levels = self.resolved_levels();
+        if levels.len() < 2 {
+            return;
+        }
+        let bar_x = plot_rect.right() + 10.0;
+        let bar_w = 12.0;
+        let bar_y = plot_rect.top();
+        let bar_h = plot_rect.height;
+        let n_bands = levels.len() - 1;
+        let band_h = bar_h / n_bands as f64;
+
+        for i in 0..n_bands {
+            let t = (i as f64 + 0.5) / n_bands as f64;
+            let color = self.colormap.sample(t);
+            let y_top = bar_y + bar_h - (i + 1) as f64 * band_h;
+            canvas.rect(
+                bar_x,
+                y_top,
+                bar_w,
+                band_h + 0.3,
+                &Stroke::none(),
+                Some(color.fill_alpha(self.fill_alpha)),
+            );
+        }
+
+        // Crisp colorbar frame.
+        canvas.rect(bar_x, bar_y, bar_w, bar_h, &Stroke::medium().with_width(MEDIUM_PX), None);
+
+        // Select evenly spaced level ticks so colorbar labels never collide vertically.
+        let max_ticks = ((bar_h / 18.0).floor() as usize).clamp(2, levels.len());
+        let stride = (levels.len().saturating_sub(1)).div_ceil(max_ticks.saturating_sub(1).max(1)).max(1);
+        let tick_stroke = Stroke::hairline().with_width(HAIRLINE_PX * 1.3);
+        let mut max_tick_w = 0.0_f64;
+
+        for (i, &lv) in levels.iter().enumerate() {
+            let is_end = i == 0 || i == levels.len() - 1;
+            if !is_end && (i % stride != 0 || (levels.len() - 1 - i) < stride / 2) {
+                continue;
+            }
+            let frac = i as f64 / (levels.len() - 1) as f64;
+            let py = bar_y + bar_h * (1.0 - frac);
+            canvas.line([bar_x + bar_w, py], [bar_x + bar_w + 3.5, py], &tick_stroke);
+            let lbl = format_level(lv);
+            max_tick_w = max_tick_w.max(estimate_rich_width(&lbl, TICK_PX));
+            canvas.rich_text(
+                &lbl,
+                [bar_x + bar_w + 6.0, py + TICK_PX * 0.30],
+                TICK_PX,
+                Anchor::StartBaseline,
+                Color::BLACK,
+            );
+        }
+
+        if !self.colorbar_label.is_empty() {
+            let lx = bar_x + bar_w + 6.0 + max_tick_w + LABEL_PX * 1.1;
+            canvas.rich_text_rotated(
+                &self.colorbar_label,
+                [lx, bar_y + bar_h * 0.5],
+                -90.0,
+                LABEL_PX,
+                Anchor::MiddleBaseline,
+                Color::BLACK,
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Vert {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+impl Vert {
+    fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
+}
+
+/// Clips triangle `tri` to the scalar interval `lo <= z <= hi`.
+fn clip_triangle_band(tri: &[Vert; 3], lo: f64, hi: f64, is_top_band: bool) -> Option<Vec<Vert>> {
+    let zmin = tri[0].z.min(tri[1].z).min(tri[2].z);
+    let zmax = tri[0].z.max(tri[1].z).max(tri[2].z);
+    if (zmax - zmin).abs() <= 1e-15 {
+        let in_band = (zmin >= lo && zmin < hi) || (is_top_band && zmin >= lo && zmin <= hi);
+        return in_band.then(|| tri.to_vec());
+    }
+    if zmax <= lo || zmin >= hi {
+        return None;
+    }
+    let clipped_lo = clip_poly_halfspace(tri, |v| v.z - lo);
+    if clipped_lo.len() < 3 {
+        return None;
+    }
+    let clipped = clip_poly_halfspace(&clipped_lo, |v| hi - v.z);
+    if clipped.len() >= 3 {
+        Some(clipped)
+    } else {
+        None
+    }
+}
+
+fn clip_poly_halfspace(poly: &[Vert], dist: impl Fn(Vert) -> f64) -> Vec<Vert> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    let mut prev = poly[poly.len() - 1];
+    let mut d_prev = dist(prev);
+    for &curr in poly {
+        let d_curr = dist(curr);
+        let in_prev = d_prev >= 0.0;
+        let in_curr = d_curr >= 0.0;
+        if in_prev && in_curr {
+            out.push(curr);
+        } else if in_prev && !in_curr {
+            out.push(interp_vert(prev, curr, d_prev, d_curr));
+        } else if !in_prev && in_curr {
+            out.push(interp_vert(prev, curr, d_prev, d_curr));
+            out.push(curr);
+        }
+        prev = curr;
+        d_prev = d_curr;
+    }
+    out
+}
+
+fn interp_vert(a: Vert, b: Vert, da: f64, db: f64) -> Vert {
+    let denom = da - db;
+    let t = if denom.abs() > 1e-30 { (da / denom).clamp(0.0, 1.0) } else { 0.5 };
+    Vert {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t,
+    }
+}
+
+/// Extracts and deterministically chains iso-contour segments `z == level` across `tris`.
+fn extract_isoline_chains(tris: &[[Vert; 3]], level: f64, tol: f64) -> Vec<Vec<Pt>> {
+    let inv_tol = if tol > 0.0 { 1.0 / tol } else { 1e6 };
+    let key_of = |p: Pt| -> (i64, i64) { ((p[0] * inv_tol).round() as i64, (p[1] * inv_tol).round() as i64) };
+
+    let mut pos: BTreeMap<(i64, i64), Pt> = BTreeMap::new();
+    let mut adj: BTreeMap<(i64, i64), Vec<(i64, i64)>> = BTreeMap::new();
+
+    for tri in tris {
+        let mut crossings = [[0.0; 2]; 2];
+        let mut count = 0;
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            let mut da = a.z - level;
+            let mut db = b.z - level;
+            if da == 0.0 {
+                da = 1e-15;
+            }
+            if db == 0.0 {
+                db = 1e-15;
+            }
+            if (da > 0.0) != (db > 0.0) && count < 2 {
+                let t = (da / (da - db)).clamp(0.0, 1.0);
+                crossings[count] = [a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t];
+                count += 1;
+            }
+        }
+        if count == 2 {
+            let ka = key_of(crossings[0]);
+            let kb = key_of(crossings[1]);
+            if ka != kb {
+                pos.entry(ka).or_insert(crossings[0]);
+                pos.entry(kb).or_insert(crossings[1]);
+                adj.entry(ka).or_default().push(kb);
+                adj.entry(kb).or_default().push(ka);
+            }
+        }
+    }
+
+    let keys: Vec<(i64, i64)> = adj.keys().copied().collect();
+    let mut chains = Vec::new();
+
+    let pop_edge = |adj: &mut BTreeMap<(i64, i64), Vec<(i64, i64)>>, cur: (i64, i64)| -> Option<(i64, i64)> {
+        let next = adj.get_mut(&cur)?.pop()?;
+        if let Some(back) = adj.get_mut(&next) {
+            if let Some(p) = back.iter().position(|&e| e == cur) {
+                back.swap_remove(p);
+            }
+        }
+        Some(next)
+    };
+
+    // Trace open boundary paths first (degree 1).
+    for &start in &keys {
+        if adj.get(&start).is_none_or(|n| n.len() != 1) {
+            continue;
+        }
+        let mut chain = Vec::new();
+        if let Some(&pt) = pos.get(&start) {
+            chain.push(pt);
+        }
+        let mut cur = start;
+        while let Some(next) = pop_edge(&mut adj, cur) {
+            if let Some(&pt) = pos.get(&next) {
+                chain.push(pt);
+            }
+            cur = next;
+        }
+        if chain.len() >= 2 {
+            chains.push(chain);
+        }
+    }
+
+    // Trace closed loops.
+    for &start in &keys {
+        while adj.get(&start).is_some_and(|n| !n.is_empty()) {
+            let mut chain = Vec::new();
+            if let Some(&pt) = pos.get(&start) {
+                chain.push(pt);
+            }
+            let mut cur = start;
+            while let Some(next) = pop_edge(&mut adj, cur) {
+                if let Some(&pt) = pos.get(&next) {
+                    chain.push(pt);
+                }
+                cur = next;
+                if cur == start {
+                    break;
+                }
+            }
+            if chain.len() >= 2 {
+                chains.push(chain);
+            }
+        }
+    }
+
+    chains
+}
+
+fn contour_chain_tol(map: &DataMap) -> f64 {
+    let (x0, x1) = map.xlim();
+    let (y0, y1) = map.ylim();
+    ((x1 - x0).abs().max((y1 - y0).abs()) * 1e-6).max(1e-12)
+}
+
+fn polyline_length(pts: &[Pt]) -> f64 {
+    pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
+}
+
+fn polyline_midpoint(pts: &[Pt]) -> Option<Pt> {
+    let total = polyline_length(pts);
+    if total <= 0.0 || pts.len() < 2 {
+        return None;
+    }
+    let half = total * 0.5;
+    let mut acc = 0.0;
+    for w in pts.windows(2) {
+        let seg = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        if acc + seg >= half && seg > 1e-12 {
+            let t = (half - acc) / seg;
+            return Some([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]);
+        }
+        acc += seg;
+    }
+    pts.get(pts.len() / 2).copied()
+}
+
+/// Computes clean nice-step contour levels covering `[zlo, zhi]`.
+fn nice_levels(zlo: f64, zhi: f64, target: usize) -> Vec<f64> {
+    let span = zhi - zlo;
+    let raw = span / target.max(2) as f64;
+    let exp = raw.log10().floor();
+    let mag = 10.0_f64.powf(exp);
+    let frac = raw / mag;
+    let nice = if frac <= 1.25 {
+        1.0
+    } else if frac <= 2.25 {
+        2.0
+    } else if frac <= 3.25 {
+        2.5
+    } else if frac <= 7.0 {
+        5.0
+    } else {
+        10.0
+    };
+    let step = nice * mag;
+    let start = (zlo / step).floor() as i64;
+    let end = (zhi / step).ceil() as i64;
+    let mut out = Vec::new();
+    for k in start..=end {
+        let mut v = k as f64 * step;
+        if v.abs() < step * 1e-9 {
+            v = 0.0;
+        }
+        out.push(v);
+    }
+    out
+}
+
+fn format_level(v: f64) -> String {
+    let clean = if v.abs() < 1e-12 { 0.0 } else { v };
+    let negative = clean < 0.0;
+    let abs_v = clean.abs();
+    let mut s = if abs_v >= 100.0 {
+        format!("{abs_v:.0}")
+    } else if abs_v >= 1.0 {
+        format!("{abs_v:.2}")
+    } else {
+        format!("{abs_v:.3}")
+    };
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if s == "0" {
+        s
+    } else if negative {
+        format!("−{s}")
+    } else {
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::sample_grid;
+
+    #[test]
+    fn grid_and_tri_contours_produce_deterministic_bands_and_lines() {
+        let (xs, ys, zs) = sample_grid(-2.0, 2.0, -2.0, 2.0, 17, 17, |x, y| x * x - y * y);
+        let cp = ContourPlot::from_grid(&xs, &ys, &zs);
+        let levels = cp.resolved_levels();
+        assert!(levels.len() >= 5);
+        let tris = cp.triangles();
+        assert_eq!(tris.len(), 16 * 16 * 4);
+
+        let chains = extract_isoline_chains(&tris, 0.0, 1e-5);
+        assert!(!chains.is_empty());
+
+        let tri_cp = ContourPlot::from_tri(
+            &[0.0, 1.0, 1.0, 0.0],
+            &[0.0, 0.0, 1.0, 1.0],
+            &[0.0, 1.0, 2.0, 1.0],
+            &[[0, 1, 2], [0, 2, 3]],
+        );
+        assert_eq!(tri_cp.triangles().len(), 2);
+        let band = clip_triangle_band(&tri_cp.triangles()[0], 0.5, 1.5, false);
+        assert!(band.is_some());
+        let flat = [
+            Vert { x: 0.0, y: 0.0, z: 0.0 },
+            Vert { x: 1.0, y: 0.0, z: 0.0 },
+            Vert { x: 0.5, y: 1.0, z: 0.0 },
+        ];
+        assert!(clip_triangle_band(&flat, -0.5, 0.0, false).is_none());
+        assert!(clip_triangle_band(&flat, 0.0, 0.5, false).is_some());
+        assert!(clip_triangle_band(&flat, -0.5, 0.0, true).is_some());
+    }
+}

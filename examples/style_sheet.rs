@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 use std::path::Path;
 
 use figsvg::annotate;
-use figsvg::{Anchor, Canvas, Color, Stroke, CURVE_PX, GRAY_LIGHT, GRAY_MID, LABEL_PX, PLUM, ROLLER_RADIUS_PX, STEEL_BLUE, TERRACOTTA};
+use figsvg::{Anchor, Canvas, Color, Stroke, GRAY_LIGHT, GRAY_MID, LABEL_PX, PLUM, ROLLER_RADIUS_PX, STEEL_BLUE, TERRACOTTA};
 
 fn main() -> std::io::Result<()> {
     let mut canvas = Canvas::new(370.0, 330.0);
@@ -72,7 +72,7 @@ fn draw_ring_and_marker(canvas: &mut Canvas) {
     let center = [322.0, 200.0];
     let ring = quarter_ring(center, 26.0, 16.0, 12);
     canvas.polygon(&ring, &Stroke::medium(), None);
-    canvas.circle(center, 1.6, &Stroke::hairline(), Some(Color::BLACK));
+    canvas.circle(center, 1.6, &Stroke::hairline(), Some(Color::BLACK.fill()));
 }
 
 /// Draws a curve sample and one row of palette swatches with their names and roles.
@@ -98,11 +98,7 @@ fn draw_curve_and_palette(canvas: &mut Canvas) {
 
 /// Returns a stroke of the frozen curve weight in `color`.
 fn curve_stroke(color: Color) -> Stroke {
-    Stroke {
-        width: CURVE_PX,
-        color,
-        dash: None,
-    }
+    Stroke::curve(color)
 }
 
 /// Returns a quarter-ring outline from 180 to 270 degrees, approximated by segments.

@@ -1,0 +1,462 @@
+//! Axis scales, nice tick generation, and publication-grade tick label formatting.
+
+use std::f64::consts::PI;
+
+/// Axis coordinate scaling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scale {
+    /// Linear coordinate mapping.
+    #[default]
+    Linear,
+    /// Base-10 logarithmic coordinate mapping (positive values only).
+    Log10,
+}
+
+/// How ticks and tick labels are generated along an axis.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum TickSpec {
+    /// Automatic nice ticks sized to the axis length.
+    #[default]
+    Auto,
+    /// Automatic nice ticks targeting roughly `n` major ticks (`0` hides ticks).
+    Count(usize),
+    /// Fixed spacing between major ticks, with optional minor spacing and fixed decimals.
+    Step {
+        /// Spacing between consecutive major ticks (must be positive).
+        major: f64,
+        /// Optional spacing between minor ticks.
+        minor: Option<f64>,
+        /// Optional fixed decimal places for major tick labels.
+        decimals: Option<usize>,
+    },
+    /// Multiples of `pi / 2`, formatted with inline LaTeX fractions (`$\pi/2$`, `$\pi$`, ...).
+    MultipleOfPi {
+        /// Optional number of minor subdivisions per `pi / 2` interval (for example `3` gives `pi / 6`).
+        minor_subdivisions: Option<usize>,
+    },
+    /// Explicit tick positions and labels.
+    Custom(Vec<(f64, String)>),
+    /// Suppress all ticks and tick labels.
+    None,
+}
+
+/// One labeled major tick mark along an axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    /// Position in data coordinates.
+    pub value: f64,
+    /// Formatted label (may contain inline `$...$` math).
+    pub label: String,
+}
+
+/// Generated major and minor ticks along one axis.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TickSet {
+    /// Labeled major ticks inside the axis range.
+    pub major: Vec<Tick>,
+    /// Unlabeled minor tick positions inside the axis range.
+    pub minor: Vec<f64>,
+}
+
+/// Generates major and minor ticks for `[min, max]` under `scale` and `spec`.
+///
+/// `axis_px` is the pixel length of the axis, used by [`TickSpec::Auto`] to avoid crowding.
+pub fn generate_ticks(min: f64, max: f64, scale: Scale, spec: &TickSpec, axis_px: f64, vertical: bool) -> TickSet {
+    if !min.is_finite() || !max.is_finite() || min >= max {
+        return TickSet::default();
+    }
+    match spec {
+        TickSpec::None => TickSet::default(),
+        TickSpec::Custom(entries) => {
+            let major = entries
+                .iter()
+                .filter(|(v, _)| v.is_finite() && *v >= min - 1e-12 && *v <= max + 1e-12)
+                .map(|(v, l)| Tick { value: *v, label: l.clone() })
+                .collect();
+            TickSet { major, minor: Vec::new() }
+        }
+        TickSpec::MultipleOfPi { minor_subdivisions } => pi_ticks(min, max, *minor_subdivisions),
+        TickSpec::Step { major, minor, decimals } => {
+            if !major.is_finite() || *major <= 0.0 {
+                return TickSet::default();
+            }
+            linear_step_ticks(min, max, *major, *minor, *decimals)
+        }
+        TickSpec::Count(0) => TickSet::default(),
+        TickSpec::Count(n) => match scale {
+            Scale::Linear => linear_auto_ticks(min, max, (*n).clamp(2, 16)),
+            Scale::Log10 => log_ticks(min, max, (*n).clamp(2, 16)),
+        },
+        TickSpec::Auto => {
+            let spacing_px = if vertical { 34.0 } else { 54.0 };
+            let target = ((axis_px / spacing_px).round() as usize).clamp(3, if vertical { 7 } else { 8 });
+            match scale {
+                Scale::Linear => linear_auto_ticks(min, max, target),
+                Scale::Log10 => log_ticks(min, max, target),
+            }
+        }
+    }
+}
+
+/// Computes a clean 1-2-2.5-5 nice step for a linear range `[min, max]`.
+fn linear_auto_ticks(min: f64, max: f64, target: usize) -> TickSet {
+    let span = max - min;
+    let raw = span / (target.saturating_sub(1).max(1)) as f64;
+    let exp = raw.log10().floor();
+    let mag = 10.0_f64.powf(exp);
+    let frac = raw / mag;
+    let (nice_frac, minor_divs) = if frac <= 1.25 {
+        (1.0, 5)
+    } else if frac <= 2.25 {
+        (2.0, 4)
+    } else if frac <= 3.25 {
+        (2.5, 5)
+    } else if frac <= 7.0 {
+        (5.0, 5)
+    } else {
+        (10.0, 5)
+    };
+    let step = nice_frac * mag;
+    let minor_step = step / minor_divs as f64;
+    linear_step_ticks(min, max, step, Some(minor_step), None)
+}
+
+/// Generates ticks at integer multiples of `step` inside `[min, max]`.
+fn linear_step_ticks(min: f64, max: f64, step: f64, minor_step: Option<f64>, decimals: Option<usize>) -> TickSet {
+    let eps = step * 1e-9;
+    let span_count = ((max - min) / step).abs();
+    if !span_count.is_finite() || span_count > 500.0 {
+        return TickSet::default();
+    }
+    let start_idx = ((min - eps) / step).ceil() as i64;
+    let end_idx = ((max + eps) / step).floor() as i64;
+    let mut values = Vec::new();
+    for idx in start_idx..=end_idx {
+        let mut v = idx as f64 * step;
+        if v.abs() < eps {
+            v = 0.0;
+        }
+        if v >= min - eps && v <= max + eps {
+            values.push(v);
+        }
+    }
+
+    let use_sci = decimals.is_none() && should_use_scientific(&values);
+    let auto_decimals = decimals.unwrap_or_else(|| step_decimals(step));
+    let major = values
+        .iter()
+        .map(|&v| Tick {
+            value: v,
+            label: if let Some(d) = decimals {
+                format_fixed(v, d)
+            } else if use_sci {
+                format_scientific(v)
+            } else {
+                format_clean(v, auto_decimals)
+            },
+        })
+        .collect();
+
+    let mut minor = Vec::new();
+    if let Some(ms) = minor_step {
+        if ms.is_finite() && ms > 0.0 && ((max - min) / ms) <= 400.0 {
+            let m_eps = ms * 1e-9;
+            let m_start = ((min - m_eps) / ms).ceil() as i64;
+            let m_end = ((max + m_eps) / ms).floor() as i64;
+            for idx in m_start..=m_end {
+                let v = idx as f64 * ms;
+                if v >= min - m_eps && v <= max + m_eps {
+                    let is_major = values.iter().any(|&mv| (mv - v).abs() < ms * 1e-4);
+                    if !is_major {
+                        minor.push(v);
+                    }
+                }
+            }
+        }
+    }
+
+    TickSet { major, minor }
+}
+
+/// Generates base-10 logarithmic decade ticks and `2..=9` minor ticks inside `[min, max]`.
+fn log_ticks(min: f64, max: f64, target: usize) -> TickSet {
+    if min <= 0.0 || max <= 0.0 {
+        return TickSet::default();
+    }
+    let e_min = min.log10().floor() as i32;
+    let e_max = max.log10().ceil() as i32;
+    let decades = (e_max - e_min).max(1);
+    let stride = if decades as usize <= target {
+        1
+    } else {
+        ((decades as f64) / (target as f64)).ceil().max(1.0) as i32
+    };
+    let use_powers = e_min <= -2 || e_max >= 3;
+
+    let mut major = Vec::new();
+    let mut minor = Vec::new();
+    let mut e = e_min;
+    while e <= e_max {
+        let base = 10.0_f64.powi(e);
+        if e.rem_euclid(stride) == 0 && base >= min * (1.0 - 1e-9) && base <= max * (1.0 + 1e-9) {
+            let label = if use_powers {
+                if e == 0 {
+                    "$10^0$".to_string()
+                } else {
+                    format!("$10^{{{e}}}$")
+                }
+            } else {
+                format_clean(base, (-e).max(0) as usize)
+            };
+            major.push(Tick { value: base, label });
+        }
+        if stride == 1 {
+            for k in 2..=9 {
+                let mv = k as f64 * base;
+                if mv > min * (1.0 + 1e-9) && mv < max * (1.0 - 1e-9) {
+                    minor.push(mv);
+                }
+            }
+        }
+        e += 1;
+    }
+
+    // When a log axis spans fewer than two full decades, promote 2× and 5× sub-decades to labeled major ticks.
+    if major.len() < 3 && stride == 1 {
+        let mut expanded = Vec::new();
+        let mut sub_minor = Vec::new();
+        let mut exp = e_min;
+        while exp <= e_max {
+            let base = 10.0_f64.powi(exp);
+            for k in 1..=9 {
+                let v = k as f64 * base;
+                if v < min * (1.0 - 1e-9) || v > max * (1.0 + 1e-9) {
+                    continue;
+                }
+                if k == 1 || k == 2 || k == 5 {
+                    let label = if exp >= -3 && exp <= 3 {
+                        format_clean(v, (-exp).max(0) as usize)
+                    } else if k == 1 {
+                        format!("$10^{{{exp}}}$")
+                    } else {
+                        format!("${k} \\times 10^{{{exp}}}$")
+                    };
+                    expanded.push(Tick { value: v, label });
+                } else {
+                    sub_minor.push(v);
+                }
+            }
+            exp += 1;
+        }
+        if expanded.len() >= 2 {
+            return TickSet {
+                major: expanded,
+                minor: sub_minor,
+            };
+        }
+    }
+
+    TickSet { major, minor }
+}
+
+/// Generates ticks at multiples of `pi / 2`, formatted with LaTeX fractions.
+fn pi_ticks(min: f64, max: f64, minor_subdivisions: Option<usize>) -> TickSet {
+    let step = PI * 0.5;
+    let eps = step * 1e-9;
+    if ((max - min) / step) > 200.0 {
+        return linear_auto_ticks(min, max, 6);
+    }
+    let start = ((min - eps) / step).ceil() as i64;
+    let end = ((max + eps) / step).floor() as i64;
+    let mut major = Vec::new();
+    for k in start..=end {
+        let v = k as f64 * step;
+        if v >= min - eps && v <= max + eps {
+            major.push(Tick {
+                value: v,
+                label: format_half_pi(k),
+            });
+        }
+    }
+    let mut minor = Vec::new();
+    if let Some(sub) = minor_subdivisions.filter(|&n| n >= 2 && n <= 24) {
+        let ms = step / sub as f64;
+        let m_eps = ms * 1e-9;
+        let m_start = ((min - m_eps) / ms).ceil() as i64;
+        let m_end = ((max + m_eps) / ms).floor() as i64;
+        for idx in m_start..=m_end {
+            if idx % (sub as i64) == 0 {
+                continue;
+            }
+            let v = idx as f64 * ms;
+            if v >= min - m_eps && v <= max + m_eps {
+                minor.push(v);
+            }
+        }
+    }
+    TickSet { major, minor }
+}
+
+/// Formats `k * pi / 2` as clean inline math.
+fn format_half_pi(k: i64) -> String {
+    if k == 0 {
+        return "0".to_string();
+    }
+    let sign = if k < 0 { "−" } else { "" };
+    let abs_k = k.unsigned_abs();
+    if abs_k % 2 == 0 {
+        let n = abs_k / 2;
+        if n == 1 {
+            format!("{sign}$\\pi$")
+        } else {
+            format!("{sign}${n}\\pi$")
+        }
+    } else if abs_k == 1 {
+        format!("{sign}$\\frac{{\\pi}}{{2}}$")
+    } else {
+        format!("{sign}$\\frac{{{abs_k}\\pi}}{{2}}$")
+    }
+}
+
+/// Returns whether a list of tick values benefits from scientific notation.
+fn should_use_scientific(values: &[f64]) -> bool {
+    let max_abs = values.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    if max_abs == 0.0 {
+        return false;
+    }
+    max_abs >= 1e5 || max_abs < 1e-3
+}
+
+/// Returns the decimal precision needed to display multiples of `step` cleanly.
+fn step_decimals(step: f64) -> usize {
+    if step >= 1.0 {
+        // Check if step has a fractional part (for example 2.5).
+        let frac = (step - step.round()).abs();
+        if frac < 1e-9 {
+            return 0;
+        }
+    }
+    let d = (-step.log10().floor()).max(0.0) as usize;
+    let candidate = (d + 1).min(6);
+    // Avoid an extra trailing digit when `d` already represents `step` accurately.
+    let scale = 10.0_f64.powi(d as i32);
+    if (step * scale - (step * scale).round()).abs() < 1e-6 {
+        d.min(6)
+    } else {
+        candidate
+    }
+}
+
+/// Formats `value` with up to `decimals` places, trimming trailing zeros and using Unicode minus.
+fn format_clean(value: f64, decimals: usize) -> String {
+    let v = if value.abs() < 1e-12 { 0.0 } else { value };
+    let negative = v < 0.0;
+    let abs_v = v.abs();
+    let mut text = format!("{abs_v:.decimals$}");
+    if decimals > 0 {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    if text == "0" {
+        text
+    } else if negative {
+        format!("−{text}")
+    } else {
+        text
+    }
+}
+
+/// Formats `value` with exactly `decimals` places and Unicode minus.
+fn format_fixed(value: f64, decimals: usize) -> String {
+    let v = if value.abs() < 1e-12 { 0.0 } else { value };
+    let negative = v < 0.0;
+    let text = format!("{:.decimals$}", v.abs());
+    if negative {
+        format!("−{text}")
+    } else {
+        text
+    }
+}
+
+/// Formats `value` in inline math scientific notation (`$a \times 10^{e}$`).
+fn format_scientific(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if value < 0.0 { "−" } else { "" };
+    let abs_v = value.abs();
+    let exp = abs_v.log10().floor() as i32;
+    let mantissa = abs_v / 10.0_f64.powi(exp);
+    let m_text = format_clean(mantissa, 2);
+    if m_text == "1" {
+        format!("{sign}$10^{{{exp}}}$")
+    } else {
+        format!("{sign}${m_text} \\times 10^{{{exp}}}$")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linear_auto_ticks_pick_nice_steps_and_unicode_minus() {
+        let ticks = generate_ticks(-1.0, 1.0, Scale::Linear, &TickSpec::Auto, 260.0, false);
+        assert!(ticks.major.len() >= 3 && ticks.major.len() <= 9);
+        assert!(ticks.major.iter().any(|t| t.label == "0"));
+        assert!(ticks.major.iter().any(|t| t.label.starts_with('−')));
+        assert!(!ticks.minor.is_empty());
+    }
+
+    #[test]
+    fn log_ticks_produce_clean_decades_and_minor_ticks() {
+        let ticks = generate_ticks(1e-3, 1e2, Scale::Log10, &TickSpec::Auto, 260.0, false);
+        assert_eq!(ticks.major.len(), 6);
+        assert_eq!(ticks.major[0].label, "$10^{-3}$");
+        assert_eq!(ticks.major[3].label, "$10^0$");
+        assert_eq!(ticks.major[5].label, "$10^{2}$");
+        assert!(!ticks.minor.is_empty());
+    }
+
+    #[test]
+    fn pi_ticks_format_fractions_and_multiples() {
+        let ticks = generate_ticks(
+            0.0,
+            2.0 * PI,
+            Scale::Linear,
+            &TickSpec::MultipleOfPi { minor_subdivisions: Some(3) },
+            260.0,
+            false,
+        );
+        let labels: Vec<&str> = ticks.major.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, vec!["0", "$\\frac{\\pi}{2}$", "$\\pi$", "$\\frac{3\\pi}{2}$", "$2\\pi$"]);
+        assert_eq!(ticks.minor.len(), 8);
+    }
+
+    #[test]
+    fn scientific_notation_triggers_for_extreme_ranges() {
+        let ticks = generate_ticks(0.0, 2.0e6, Scale::Linear, &TickSpec::Count(5), 260.0, false);
+        assert!(ticks.major.iter().any(|t| t.label.contains("10^{6}")));
+    }
+
+    #[test]
+    fn custom_and_none_specs_are_honored() {
+        let none = generate_ticks(0.0, 10.0, Scale::Linear, &TickSpec::None, 200.0, false);
+        assert!(none.major.is_empty());
+        let custom = generate_ticks(
+            0.0,
+            3.0,
+            Scale::Linear,
+            &TickSpec::Custom(vec![(1.0, "A".into()), (2.0, "B".into()), (5.0, "out".into())]),
+            200.0,
+            false,
+        );
+        assert_eq!(custom.major.len(), 2);
+        assert_eq!(custom.major[0].label, "A");
+        assert_eq!(custom.major[1].label, "B");
+    }
+}

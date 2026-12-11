@@ -1,0 +1,1046 @@
+//! Zero-dependency declarative JSON figure specification and CSV parser.
+//!
+//! Enables coding agents and CLI pipelines to render publication-ready SVG figures from JSON
+//! specs or CSV tables without external dependencies, while remaining 100% compatible with
+//! `wasm32-unknown-unknown` when using [`render_json`].
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::plot::axes::Axes;
+use crate::plot::bar::BarLabelPos;
+use crate::plot::colormap::Colormap;
+use crate::plot::figure::Figure;
+use crate::plot::hist::HistStyle;
+use crate::plot::legend::LegendPos;
+use crate::plot::series::RayEndpoint;
+use crate::plot::ticks::TickSpec;
+use crate::style::{Color, LineStyle, Marker};
+
+/// Concise JSON specification reference printed by `figsvg schema`.
+pub const SPEC_SCHEMA: &str = r##"{
+  "$schema": "figsvg-v2-spec",
+  "width": 640,
+  "height": 420,
+  "grid": [1, 2],
+  "title": "Optional super-title with $LaTeX$",
+  "panel_letters": true,
+  "gaps": [14, 16],
+  "padding": 10,
+  "background": "#ffffff",
+  "panels": [
+    {
+      "row": 0,
+      "col": 0,
+      "row_span": 1,
+      "col_span": 1,
+      "title": "Panel title",
+      "xlabel": "Strain $\\varepsilon$",
+      "ylabel": "Stress $\\sigma$ (kPa)",
+      "xlim": [0.0, 1.0],
+      "ylim": [0.0, 100.0],
+      "log_x": false,
+      "log_y": false,
+      "equal_axes": false,
+      "invert_x": false,
+      "invert_y": false,
+      "grid": true,
+      "minor_grid": false,
+      "open_frame": true,
+      "hide_axes": false,
+      "ticks_x": "auto | none | pi | {\"step\": 0.5, \"minor\": 0.1, \"decimals\": 1} | {\"custom\": [[0, \"A\"]]}",
+      "legend": "best | upper_right | upper_left | lower_right | lower_left | outside_top | outside_bottom | outside_right | {\"pos\": \"best\", \"num_col\": 2, \"frame\": true, \"title\": \"Legend\"}",
+      "series": [
+        {"type": "line", "x": [0, 1], "y": [0, 10], "label": "$y = 10x$", "color": "steel_blue", "style": "-", "width": 1.87, "marker": "o", "marker_every": 1, "marker_hollow": false},
+        {"type": "scatter", "x": [0.2, 0.8], "y": [2, 8], "label": "samples", "color": "terracotta", "marker": "s"},
+        {"type": "fill_between", "x": [0, 1], "y1": [1, 11], "y2": [0, 9], "color": "steel_blue", "alpha": 0.2, "label": "band"},
+        {"type": "bar", "categories": ["A", "B"], "values": [12, 18], "errors": [1.5, 2.0], "horizontal": false, "value_labels": "edge", "color": "forest"},
+        {"type": "hist", "values": [1, 2, 2, 3, 4], "bins": 5, "style": "bar | stacked | step | stepfilled", "density": false, "label": "dist"},
+        {"type": "contour", "xs": [0, 1], "ys": [0, 1], "zs": [0, 1, 1, 2], "colormap": "coolwarm", "filled": true, "lines": true, "selected_level": 1.0, "colorbar": true, "colorbar_label": "$f$"},
+        {"type": "hline", "y": 0.0, "color": "gray_mid", "style": "--"},
+        {"type": "vline", "x": 0.5, "color": "gray_mid", "style": ":"},
+        {"type": "cross", "x": 0.0, "y": 0.0},
+        {"type": "slope_icon", "slope": 2.0, "x": 0.5, "y": 5.0, "above": false}
+      ]
+    }
+  ]
+}
+"##;
+
+/// Renders a JSON figure specification into an SVG string in memory (WASM-safe; no filesystem I/O).
+///
+/// # Errors
+///
+/// Returns a descriptive error string if the JSON syntax or figure specification is invalid.
+pub fn render_json(json_text: &str) -> Result<String, String> {
+    render_json_with_base(json_text, None)
+}
+
+/// Renders a JSON figure specification into an SVG string, resolving relative `csv` paths against `base_dir`.
+///
+/// # Errors
+///
+/// Returns a descriptive error string if the JSON syntax, CSV files, or figure fields are invalid.
+pub fn render_json_with_base(json_text: &str, base_dir: Option<&Path>) -> Result<String, String> {
+    let root = JsonParser::new(json_text).parse()?;
+    let obj = root.as_obj().ok_or_else(|| "top-level JSON value must be an object".to_string())?;
+
+    let width = obj_f64(obj, "width").unwrap_or(420.0);
+    let height = obj_f64(obj, "height").unwrap_or(280.0);
+    let mut fig = Figure::new(width, height);
+
+    if let Some(grid) = obj.get("grid").and_then(JsonValue::as_arr) {
+        if grid.len() == 2 {
+            let r = grid[0].as_usize().unwrap_or(1);
+            let c = grid[1].as_usize().unwrap_or(1);
+            fig.grid(r, c);
+        }
+    }
+    if let Some(title) = obj_str(obj, "title") {
+        fig.title(title);
+    }
+    if let Some(pl) = obj_bool(obj, "panel_letters") {
+        fig.panel_letters(pl);
+    }
+    if let Some(gaps) = obj.get("gaps").and_then(JsonValue::as_arr) {
+        if gaps.len() == 2 {
+            fig.gaps(gaps[0].as_f64().unwrap_or(10.0), gaps[1].as_f64().unwrap_or(10.0));
+        }
+    }
+    if let Some(pad) = obj_f64(obj, "padding") {
+        fig.padding(pad);
+    }
+    if let Some(bg) = obj_str(obj, "background") {
+        if bg.eq_ignore_ascii_case("none") || bg.eq_ignore_ascii_case("transparent") {
+            fig.background(None);
+        } else {
+            let color = Color::parse(bg).map_err(|e| format!("background `{bg}`: {e}"))?;
+            fig.background(Some(color));
+        }
+    }
+
+    if let Some(panels) = obj.get("panels").and_then(JsonValue::as_arr) {
+        for (idx, p_val) in panels.iter().enumerate() {
+            let p_obj = p_val.as_obj().ok_or_else(|| format!("panel {idx} must be a JSON object"))?;
+            let row = obj_usize(p_obj, "row");
+            let col = obj_usize(p_obj, "col");
+            let rspan = obj_usize(p_obj, "row_span").unwrap_or(1).max(1);
+            let cspan = obj_usize(p_obj, "col_span").unwrap_or(1).max(1);
+            let ax = match (row, col) {
+                (Some(r), Some(c)) if rspan > 1 || cspan > 1 => fig.axes_span(r..(r + rspan), c..(c + cspan)),
+                (Some(r), Some(c)) => fig.axes(r, c),
+                _ => fig.subplot(idx),
+            };
+            apply_axes_spec(ax, p_obj, base_dir).map_err(|e| format!("panel {idx}: {e}"))?;
+        }
+    } else {
+        // Single-panel shorthand: top-level object describes the single Axes directly.
+        let ax = fig.axes(0, 0);
+        apply_axes_spec(ax, obj, base_dir)?;
+    }
+
+    Ok(fig.finish())
+}
+
+fn apply_axes_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir: Option<&Path>) -> Result<(), String> {
+    if let Some(t) = obj_str(obj, "title") {
+        ax.title(t);
+    }
+    if let Some(xl) = obj_str(obj, "xlabel") {
+        ax.xlabel(xl);
+    }
+    if let Some(yl) = obj_str(obj, "ylabel") {
+        ax.ylabel(yl);
+    }
+    if let Some(lim) = obj_f64_pair(obj, "xlim") {
+        ax.xlim(lim[0], lim[1]);
+    }
+    if let Some(lim) = obj_f64_pair(obj, "ylim") {
+        ax.ylim(lim[0], lim[1]);
+    }
+    if let Some(m) = obj_f64_pair(obj, "margins") {
+        ax.margins(m[0], m[1]);
+    }
+    if let Some(v) = obj_bool(obj, "log_x") {
+        ax.log_x(v);
+    }
+    if let Some(v) = obj_bool(obj, "log_y") {
+        ax.log_y(v);
+    }
+    if let Some(v) = obj_bool(obj, "invert_x") {
+        ax.invert_x(v);
+    }
+    if let Some(v) = obj_bool(obj, "invert_y") {
+        ax.invert_y(v);
+    }
+    if let Some(v) = obj_bool(obj, "equal_axes") {
+        ax.equal_axes(v);
+    }
+    if let Some(v) = obj_bool(obj, "grid") {
+        ax.grid(v);
+    }
+    if let Some(v) = obj_bool(obj, "minor_grid") {
+        ax.minor_grid(v);
+    }
+    if obj_bool(obj, "open_frame").unwrap_or(false) {
+        ax.open_frame();
+    }
+    if let Some(v) = obj_bool(obj, "hide_axes") {
+        ax.hide_axes(v);
+    }
+    if let Some(v) = obj_bool(obj, "inward_ticks") {
+        ax.inward_ticks(v);
+    }
+    if let Some(bg) = obj_str(obj, "plot_background") {
+        if let Ok(c) = Color::parse(bg) {
+            ax.plot_background(Some(c));
+        }
+    }
+    if let Some(tx) = obj.get("ticks_x") {
+        ax.ticks_x(parse_tick_spec(tx)?);
+    }
+    if let Some(ty) = obj.get("ticks_y") {
+        ax.ticks_y(parse_tick_spec(ty)?);
+    }
+
+    if let Some(series_arr) = obj.get("series").and_then(JsonValue::as_arr) {
+        for (i, item) in series_arr.iter().enumerate() {
+            let s_obj = item.as_obj().ok_or_else(|| format!("series[{i}] must be a JSON object"))?;
+            apply_series_spec(ax, s_obj, base_dir).map_err(|e| format!("series[{i}]: {e}"))?;
+        }
+    }
+
+    if let Some(leg) = obj.get("legend") {
+        apply_legend_spec(ax, leg)?;
+    }
+    Ok(())
+}
+
+fn apply_series_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, base_dir: Option<&Path>) -> Result<(), String> {
+    let kind = obj_str(obj, "type").unwrap_or("line");
+    match kind {
+        "line" | "scatter" => {
+            let (x, y) = resolve_xy(obj, base_dir)?;
+            let lp = if kind == "scatter" { ax.scatter(&x, &y) } else { ax.plot(&x, &y) };
+            if let Some(lbl) = obj_str(obj, "label") {
+                lp.label(lbl);
+            }
+            if let Some(c) = obj_str(obj, "color") {
+                let color = Color::parse(c).map_err(|e| format!("color `{c}`: {e}"))?;
+                lp.color(color);
+            }
+            if let Some(w) = obj_f64(obj, "width") {
+                lp.width(w);
+            }
+            if let Some(st) = obj_str(obj, "style") {
+                if st.eq_ignore_ascii_case("none") {
+                    lp.no_line();
+                } else {
+                    let style = LineStyle::parse(st).map_err(|e| format!("style `{st}`: {e}"))?;
+                    lp.style(style);
+                }
+            }
+            if let Some(a) = obj_f64(obj, "alpha") {
+                lp.alpha(a);
+            }
+            if let Some(m) = obj_str(obj, "marker") {
+                let marker = Marker::parse(m).map_err(|e| format!("marker `{m}`: {e}"))?;
+                lp.marker(marker);
+            }
+            if let Some(ms) = obj_f64(obj, "marker_size") {
+                lp.marker_size(ms);
+            }
+            if let Some(me) = obj_usize(obj, "marker_every") {
+                lp.marker_every(me);
+            }
+            if let Some(mh) = obj_bool(obj, "marker_hollow") {
+                lp.marker_hollow(mh);
+            }
+            if let Some(sc) = obj_bool(obj, "stop_clip") {
+                lp.stop_clip(sc);
+            }
+        }
+        "fill_between" => {
+            let x = obj_f64_vec(obj, "x").ok_or_else(|| "fill_between requires `x` array".to_string())?;
+            let y1 = obj_f64_vec(obj, "y1").ok_or_else(|| "fill_between requires `y1` array".to_string())?;
+            let y2 = obj_f64_vec(obj, "y2");
+            let fb = ax.fill_between(&x, &y1, y2.as_deref());
+            if let Some(lbl) = obj_str(obj, "label") {
+                fb.label(lbl);
+            }
+            if let Some(c) = obj_str(obj, "color") {
+                let color = Color::parse(c).map_err(|e| format!("color `{c}`: {e}"))?;
+                fb.color(color);
+            }
+            if let Some(a) = obj_f64(obj, "alpha") {
+                fb.alpha(a);
+            }
+        }
+        "bar" => {
+            let values = obj_f64_vec(obj, "values")
+                .or_else(|| obj_f64_vec(obj, "y"))
+                .ok_or_else(|| "bar requires `values` (or `y`) array".to_string())?;
+            let bp = if let Some(cats) = obj_str_vec(obj, "categories") {
+                let refs: Vec<&str> = cats.iter().map(String::as_str).collect();
+                ax.bar_labels(&refs, &values)
+            } else {
+                let pos = obj_f64_vec(obj, "positions")
+                    .or_else(|| obj_f64_vec(obj, "x"))
+                    .unwrap_or_else(|| (0..values.len()).map(|i| i as f64).collect());
+                ax.bar(&pos, &values)
+            };
+            if let Some(lbl) = obj_str(obj, "label") {
+                bp.label(lbl);
+            }
+            if let Some(c) = obj_str(obj, "color") {
+                bp.color(Color::parse(c).map_err(|e| format!("color `{c}`: {e}"))?);
+            }
+            if let Some(cs) = obj_str_vec(obj, "colors") {
+                let parsed: Result<Vec<Color>, _> = cs.iter().map(|s| Color::parse(s)).collect();
+                bp.colors(&parsed.map_err(|e| format!("colors: {e}"))?);
+            }
+            if let Some(w) = obj_f64(obj, "width") {
+                bp.bar_width(w);
+            }
+            if let Some(h) = obj_bool(obj, "horizontal") {
+                bp.horizontal(h);
+            }
+            if let Some(bot) = obj_f64_vec(obj, "bottom") {
+                bp.bottom(&bot);
+            }
+            if let Some(err) = obj_f64_vec(obj, "errors") {
+                bp.errors(&err);
+            }
+            if let Some(a) = obj_f64(obj, "alpha") {
+                bp.alpha(a);
+            }
+            if let Some(vl) = obj_str(obj, "value_labels") {
+                let pos = match vl.to_ascii_lowercase().as_str() {
+                    "edge" => BarLabelPos::Edge,
+                    "center" => BarLabelPos::Center,
+                    _ => BarLabelPos::None,
+                };
+                bp.value_labels(pos);
+            }
+        }
+        "hist" => {
+            let hist = if let Some(multi) = obj.get("series").and_then(JsonValue::as_arr) {
+                let mut vecs: Vec<Vec<f64>> = Vec::with_capacity(multi.len());
+                for s in multi {
+                    let v = s.as_arr().map(|a| a.iter().filter_map(JsonValue::as_f64).collect()).unwrap_or_default();
+                    vecs.push(v);
+                }
+                let slices: Vec<&[f64]> = vecs.iter().map(Vec::as_slice).collect();
+                let lbls = obj_str_vec(obj, "labels").unwrap_or_default();
+                let lrefs: Vec<&str> = lbls.iter().map(String::as_str).collect();
+                ax.hist_multi(&slices, &lrefs)
+            } else {
+                let vals = obj_f64_vec(obj, "values").ok_or_else(|| "hist requires `values` or `series`".to_string())?;
+                ax.hist(&vals)
+            };
+            if let Some(lbl) = obj_str(obj, "label") {
+                hist.label(lbl);
+            }
+            if let Some(c) = obj_str(obj, "color") {
+                hist.color(Color::parse(c).map_err(|e| format!("color `{c}`: {e}"))?);
+            }
+            if let Some(cs) = obj_str_vec(obj, "colors") {
+                let parsed: Result<Vec<Color>, _> = cs.iter().map(|s| Color::parse(s)).collect();
+                hist.colors(&parsed.map_err(|e| format!("colors: {e}"))?);
+            }
+            if let Some(bins) = obj.get("bins") {
+                if let Some(n) = bins.as_usize() {
+                    hist.bins(n);
+                } else if let Some(arr) = bins.as_arr() {
+                    let edges: Vec<f64> = arr.iter().filter_map(JsonValue::as_f64).collect();
+                    hist.bin_edges(&edges);
+                }
+            }
+            if let Some(r) = obj_f64_pair(obj, "range") {
+                hist.range(r[0], r[1]);
+            }
+            if let Some(st) = obj_str(obj, "style") {
+                let style = match st.to_ascii_lowercase().as_str() {
+                    "stacked" | "barstacked" => HistStyle::BarStacked,
+                    "step" => HistStyle::Step,
+                    "stepfilled" => HistStyle::StepFilled,
+                    _ => HistStyle::Bar,
+                };
+                hist.style(style);
+            }
+            if let Some(d) = obj_bool(obj, "density") {
+                hist.density(d);
+            }
+            if let Some(a) = obj_f64(obj, "alpha") {
+                hist.alpha(a);
+            }
+            if let Some(lw) = obj_f64(obj, "line_width") {
+                hist.line_width(lw);
+            }
+        }
+        "contour" => {
+            let xs = obj_f64_vec(obj, "xs").ok_or_else(|| "contour requires `xs`".to_string())?;
+            let ys = obj_f64_vec(obj, "ys").ok_or_else(|| "contour requires `ys`".to_string())?;
+            let zs = obj_f64_vec(obj, "zs").ok_or_else(|| "contour requires `zs`".to_string())?;
+            let cp = if let Some(tris_val) = obj.get("triangles").and_then(JsonValue::as_arr) {
+                let mut tris = Vec::with_capacity(tris_val.len());
+                for t in tris_val {
+                    if let Some(a) = t.as_arr() {
+                        if a.len() == 3 {
+                            if let (Some(i0), Some(i1), Some(i2)) = (a[0].as_usize(), a[1].as_usize(), a[2].as_usize()) {
+                                tris.push([i0, i1, i2]);
+                            }
+                        }
+                    }
+                }
+                ax.contour_tri(&xs, &ys, &zs, &tris)
+            } else {
+                ax.contour(&xs, &ys, &zs)
+            };
+            if let Some(lvs) = obj_f64_vec(obj, "levels") {
+                cp.levels(&lvs);
+            }
+            if let Some(nl) = obj_usize(obj, "num_levels") {
+                cp.num_levels(nl);
+            }
+            if let Some(cm) = obj_str(obj, "colormap") {
+                cp.colormap(Colormap::parse(cm).map_err(|e| format!("colormap `{cm}`: {e}"))?);
+            }
+            if let Some(f) = obj_bool(obj, "filled") {
+                cp.filled(f);
+            }
+            if let Some(a) = obj_f64(obj, "fill_alpha") {
+                cp.fill_alpha(a);
+            }
+            if let Some(l) = obj_bool(obj, "lines") {
+                cp.lines(l);
+            }
+            if let Some(lc) = obj_str(obj, "line_color") {
+                cp.line_color(Color::parse(lc).map_err(|e| format!("line_color `{lc}`: {e}"))?);
+            }
+            if let Some(il) = obj_bool(obj, "inline_labels") {
+                cp.inline_labels(il);
+            }
+            if let Some(sel) = obj_f64(obj, "selected_level") {
+                cp.selected_level(sel);
+                if let Some(sc) = obj_str(obj, "selected_color") {
+                    let c = Color::parse(sc).map_err(|e| format!("selected_color `{sc}`: {e}"))?;
+                    let w = obj_f64(obj, "selected_width").unwrap_or(2.0);
+                    cp.selected_style(c, w, LineStyle::Solid);
+                }
+            }
+            if let Some(cb) = obj_bool(obj, "colorbar") {
+                cp.colorbar(cb);
+            }
+            if let Some(cbl) = obj_str(obj, "colorbar_label") {
+                cp.colorbar_label(cbl);
+            }
+            if let Some(sm) = obj_bool(obj, "show_mesh") {
+                cp.show_mesh(sm);
+            }
+        }
+        "hline" => {
+            let y = obj_f64(obj, "y").ok_or_else(|| "hline requires `y`".to_string())?;
+            let rl = ax.hline(y);
+            apply_refline_style(rl, obj)?;
+        }
+        "vline" => {
+            let x = obj_f64(obj, "x").ok_or_else(|| "vline requires `x`".to_string())?;
+            let rl = ax.vline(x);
+            apply_refline_style(rl, obj)?;
+        }
+        "cross" => {
+            let x = obj_f64(obj, "x").unwrap_or(0.0);
+            let y = obj_f64(obj, "y").unwrap_or(0.0);
+            ax.cross(x, y);
+        }
+        "ray" => {
+            let x0 = obj_f64(obj, "x0").unwrap_or(0.0);
+            let y0 = obj_f64(obj, "y0").unwrap_or(0.0);
+            let ep = if let Some(m) = obj_f64(obj, "slope") {
+                RayEndpoint::Slope(m)
+            } else if let (Some(x1), Some(y1)) = (obj_f64(obj, "x1"), obj_f64(obj, "y1")) {
+                RayEndpoint::Coords(x1, y1)
+            } else {
+                RayEndpoint::Horizontal
+            };
+            let rl = ax.ray(x0, y0, ep);
+            apply_refline_style(rl, obj)?;
+        }
+        "slope_icon" => {
+            let slope = obj_f64(obj, "slope").ok_or_else(|| "slope_icon requires `slope`".to_string())?;
+            let x = obj_f64(obj, "x").ok_or_else(|| "slope_icon requires `x`".to_string())?;
+            let y = obj_f64(obj, "y").ok_or_else(|| "slope_icon requires `y`".to_string())?;
+            let icon = ax.slope_icon(slope, x, y);
+            if let Some(ab) = obj_bool(obj, "above") {
+                icon.above(ab);
+            }
+            if let Some(len) = obj_f64(obj, "length") {
+                icon.length(len);
+            }
+            if let Some(th) = obj_str(obj, "text_h") {
+                icon.text_h(th);
+            }
+            if let Some(tv) = obj_str(obj, "text_v") {
+                icon.text_v(tv);
+            }
+        }
+        "inset" => {
+            let u0 = obj_f64(obj, "u0").unwrap_or(0.55);
+            let v0 = obj_f64(obj, "v0").unwrap_or(0.55);
+            let w = obj_f64(obj, "width").unwrap_or(0.38);
+            let h = obj_f64(obj, "height").unwrap_or(0.35);
+            let inset = ax.inset(u0, v0, w, h);
+            if let Some(ind) = obj_bool(obj, "indicator") {
+                inset.indicator(ind);
+            }
+            apply_axes_spec(inset.axes_mut(), obj, base_dir)?;
+        }
+        other => return Err(format!("unknown series type `{other}`")),
+    }
+    Ok(())
+}
+
+fn apply_refline_style(rl: &mut crate::plot::series::RefLine, obj: &BTreeMap<String, JsonValue>) -> Result<(), String> {
+    if let Some(lbl) = obj_str(obj, "label") {
+        rl.label(lbl);
+    }
+    if let Some(c) = obj_str(obj, "color") {
+        rl.color(Color::parse(c).map_err(|e| format!("color `{c}`: {e}"))?);
+    }
+    if let Some(w) = obj_f64(obj, "width") {
+        rl.width(w);
+    }
+    if let Some(st) = obj_str(obj, "style") {
+        rl.style(LineStyle::parse(st).map_err(|e| format!("style `{st}`: {e}"))?);
+    }
+    Ok(())
+}
+
+fn apply_legend_spec(ax: &mut Axes, val: &JsonValue) -> Result<(), String> {
+    match val {
+        JsonValue::Bool(false) | JsonValue::Null => {
+            ax.no_legend();
+        }
+        JsonValue::Bool(true) => {
+            ax.legend(LegendPos::Best);
+        }
+        JsonValue::Str(s) => {
+            ax.legend(parse_legend_pos(s)?);
+        }
+        JsonValue::Obj(m) => {
+            let pos = obj_str(m, "pos").map(parse_legend_pos).transpose()?.unwrap_or(LegendPos::Best);
+            let leg = ax.legend(pos);
+            if let Some(nc) = obj_usize(m, "num_col") {
+                leg.num_col(nc);
+            }
+            if let Some(fr) = obj_bool(m, "frame") {
+                leg.frame(fr);
+            }
+            if let Some(fs) = obj_f64(m, "font_size") {
+                leg.font_size(fs);
+            }
+            if let Some(hl) = obj_f64(m, "handle_len") {
+                leg.handle_len(hl);
+            }
+            if let Some(t) = obj_str(m, "title") {
+                leg.title(t);
+            }
+        }
+        _ => return Err("legend must be a bool, string, or object".to_string()),
+    }
+    Ok(())
+}
+
+/// Parses a legend position name such as `"best"`, `"upper_right"`, `"outside_top"`.
+pub fn parse_legend_pos(s: &str) -> Result<LegendPos, String> {
+    match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "best" | "auto" => Ok(LegendPos::Best),
+        "upper_right" | "ur" | "top_right" => Ok(LegendPos::UpperRight),
+        "upper_left" | "ul" | "top_left" => Ok(LegendPos::UpperLeft),
+        "lower_right" | "lr" | "bottom_right" => Ok(LegendPos::LowerRight),
+        "lower_left" | "ll" | "bottom_left" => Ok(LegendPos::LowerLeft),
+        "center_right" | "cr" => Ok(LegendPos::CenterRight),
+        "center_left" | "cl" => Ok(LegendPos::CenterLeft),
+        "outside_top" | "top" => Ok(LegendPos::OutsideTop),
+        "outside_bottom" | "bottom" => Ok(LegendPos::OutsideBottom),
+        "outside_right" | "right" => Ok(LegendPos::OutsideRight),
+        other => Err(format!("unknown legend position `{other}`")),
+    }
+}
+
+fn parse_tick_spec(val: &JsonValue) -> Result<TickSpec, String> {
+    match val {
+        JsonValue::Str(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(TickSpec::Auto),
+            "none" => Ok(TickSpec::None),
+            "pi" => Ok(TickSpec::MultipleOfPi { minor_subdivisions: Some(3) }),
+            other => Err(format!("unknown tick spec `{other}`")),
+        },
+        JsonValue::Num(n) => Ok(TickSpec::Count((*n).max(0.0) as usize)),
+        JsonValue::Obj(m) => {
+            if let Some(step) = obj_f64(m, "step") {
+                Ok(TickSpec::Step {
+                    major: step,
+                    minor: obj_f64(m, "minor"),
+                    decimals: obj_usize(m, "decimals"),
+                })
+            } else if let Some(custom) = m.get("custom").and_then(JsonValue::as_arr) {
+                let mut entries = Vec::new();
+                for pair in custom {
+                    if let Some(p) = pair.as_arr() {
+                        if p.len() == 2 {
+                            if let (Some(v), Some(lbl)) = (p[0].as_f64(), p[1].as_str()) {
+                                entries.push((v, lbl.to_string()));
+                            }
+                        }
+                    }
+                }
+                Ok(TickSpec::Custom(entries))
+            } else {
+                Ok(TickSpec::Auto)
+            }
+        }
+        _ => Err("invalid tick specification".to_string()),
+    }
+}
+
+fn resolve_xy(obj: &BTreeMap<String, JsonValue>, base_dir: Option<&Path>) -> Result<(Vec<f64>, Vec<f64>), String> {
+    if let (Some(x), Some(y)) = (obj_f64_vec(obj, "x"), obj_f64_vec(obj, "y")) {
+        return Ok((x, y));
+    }
+    if let Some(csv_rel) = obj_str(obj, "csv") {
+        let path = match base_dir {
+            Some(base) if !Path::new(csv_rel).is_absolute() => base.join(csv_rel),
+            _ => Path::new(csv_rel).to_path_buf(),
+        };
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read CSV `{}`: {e}", path.display()))?;
+        let table = parse_csv(&text)?;
+        let x_sel = obj_str(obj, "x_col").unwrap_or("0");
+        let y_sel = obj_str(obj, "y_col").unwrap_or("1");
+        let x = table.column(x_sel)?;
+        let y = table.column(y_sel)?;
+        return Ok((x, y));
+    }
+    Err("line/scatter series requires `x` and `y` arrays (or `csv` + `x_col`/`y_col`)".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Zero-dependency CSV table parser
+// ---------------------------------------------------------------------------
+
+/// A parsed numeric CSV table with optional column headers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CsvTable {
+    /// Column names (from header row, or `"col0"`, `"col1"`, ... when headerless).
+    pub headers: Vec<String>,
+    /// Column-major numeric values (`columns[col][row]`; unparseable entries become `f64::NAN`).
+    pub columns: Vec<Vec<f64>>,
+}
+
+impl CsvTable {
+    /// Looks up a column by header name or 0-based numeric index string (`"0"`, `"1"`, ...).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no column matches `selector`.
+    pub fn column(&self, selector: &str) -> Result<Vec<f64>, String> {
+        let sel = selector.trim();
+        if let Some(pos) = self.headers.iter().position(|h| h == sel) {
+            return Ok(self.columns[pos].clone());
+        }
+        if let Ok(idx) = sel.parse::<usize>() {
+            if let Some(col) = self.columns.get(idx) {
+                return Ok(col.clone());
+            }
+        }
+        Err(format!("CSV column `{sel}` not found (available: {:?})", self.headers))
+    }
+
+    /// Returns the display header name of a column selected by name or index.
+    pub fn header_for(&self, selector: &str) -> String {
+        let sel = selector.trim();
+        if self.headers.iter().any(|h| h == sel) {
+            return sel.to_string();
+        }
+        if let Ok(idx) = sel.parse::<usize>() {
+            if let Some(h) = self.headers.get(idx) {
+                return h.clone();
+            }
+        }
+        sel.to_string()
+    }
+}
+
+/// Parses comma-, semicolon-, or tab-separated numeric CSV text (auto-detecting an optional header row).
+///
+/// # Errors
+///
+/// Returns an error if the CSV contains no data rows.
+pub fn parse_csv(text: &str) -> Result<CsvTable, String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    if lines.is_empty() {
+        return Err("CSV input is empty".to_string());
+    }
+    let delim = if lines[0].contains(',') {
+        ','
+    } else if lines[0].contains(';') {
+        ';'
+    } else if lines[0].contains('\t') {
+        '\t'
+    } else {
+        ','
+    };
+
+    let first_cells: Vec<&str> = lines[0].split(delim).map(|s| s.trim().trim_matches('"')).collect();
+    let has_header = first_cells.iter().any(|c| c.parse::<f64>().is_err());
+
+    let (headers, data_lines) = if has_header {
+        let hdrs: Vec<String> = first_cells.iter().map(|s| (*s).to_string()).collect();
+        (hdrs, &lines[1..])
+    } else {
+        let hdrs: Vec<String> = (0..first_cells.len()).map(|i| format!("col{i}")).collect();
+        (hdrs, &lines[..])
+    };
+
+    if data_lines.is_empty() {
+        return Err("CSV contains a header but no data rows".to_string());
+    }
+
+    let ncols = headers.len();
+    let mut columns = vec![Vec::with_capacity(data_lines.len()); ncols];
+    for line in data_lines {
+        let cells: Vec<&str> = line.split(delim).map(|s| s.trim().trim_matches('"')).collect();
+        for c in 0..ncols {
+            let v = cells.get(c).and_then(|s| s.parse::<f64>().ok()).unwrap_or(f64::NAN);
+            columns[c].push(v);
+        }
+    }
+
+    Ok(CsvTable { headers, columns })
+}
+
+// ---------------------------------------------------------------------------
+// Zero-dependency RFC 8259 JSON parser
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+enum JsonValue {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<JsonValue>),
+    Obj(BTreeMap<String, JsonValue>),
+}
+
+impl JsonValue {
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+    fn as_usize(&self) -> Option<usize> {
+        match self {
+            Self::Num(n) if n.is_finite() && *n >= 0.0 => Some(*n as usize),
+            _ => None,
+        }
+    }
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+    fn as_arr(&self) -> Option<&[JsonValue]> {
+        match self {
+            Self::Arr(a) => Some(a.as_slice()),
+            _ => None,
+        }
+    }
+    fn as_obj(&self) -> Option<&BTreeMap<String, JsonValue>> {
+        match self {
+            Self::Obj(m) => Some(m),
+            _ => None,
+        }
+    }
+}
+
+fn obj_str<'a>(obj: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a str> {
+    obj.get(key).and_then(JsonValue::as_str)
+}
+fn obj_f64(obj: &BTreeMap<String, JsonValue>, key: &str) -> Option<f64> {
+    obj.get(key).and_then(JsonValue::as_f64)
+}
+fn obj_usize(obj: &BTreeMap<String, JsonValue>, key: &str) -> Option<usize> {
+    obj.get(key).and_then(JsonValue::as_usize)
+}
+fn obj_bool(obj: &BTreeMap<String, JsonValue>, key: &str) -> Option<bool> {
+    obj.get(key).and_then(JsonValue::as_bool)
+}
+fn obj_f64_pair(obj: &BTreeMap<String, JsonValue>, key: &str) -> Option<[f64; 2]> {
+    let a = obj.get(key)?.as_arr()?;
+    if a.len() == 2 {
+        Some([a[0].as_f64()?, a[1].as_f64()?])
+    } else {
+        None
+    }
+}
+fn obj_f64_vec(obj: &BTreeMap<String, JsonValue>, key: &str) -> Option<Vec<f64>> {
+    let a = obj.get(key)?.as_arr()?;
+    Some(a.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect())
+}
+fn obj_str_vec(obj: &BTreeMap<String, JsonValue>, key: &str) -> Option<Vec<String>> {
+    let a = obj.get(key)?.as_arr()?;
+    Some(a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn parse(mut self) -> Result<JsonValue, String> {
+        self.skip_ws();
+        let val = self.parse_value(0)?;
+        self.skip_ws();
+        if self.pos != self.bytes.len() {
+            return Err(format!("trailing JSON characters at byte {}", self.pos));
+        }
+        Ok(val)
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, String> {
+        if depth > 64 {
+            return Err("JSON nesting depth exceeded".to_string());
+        }
+        self.skip_ws();
+        let Some(&b) = self.bytes.get(self.pos) else {
+            return Err("unexpected end of JSON input".to_string());
+        };
+        match b {
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            b'"' => self.parse_string().map(JsonValue::Str),
+            b't' => self.expect_lit(b"true", JsonValue::Bool(true)),
+            b'f' => self.expect_lit(b"false", JsonValue::Bool(false)),
+            b'n' => self.expect_lit(b"null", JsonValue::Null),
+            b'-' | b'0'..=b'9' => self.parse_number().map(JsonValue::Num),
+            _ => Err(format!("unexpected JSON token at byte {}", self.pos)),
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, String> {
+        self.pos += 1; // '{'
+        let mut map = BTreeMap::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonValue::Obj(map));
+        }
+        loop {
+            self.skip_ws();
+            if self.peek() != Some(b'"') {
+                return Err(format!("expected string key in object at byte {}", self.pos));
+            }
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' after key `{key}` at byte {}", self.pos));
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth)?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Obj(map));
+                }
+                _ => return Err(format!("expected ',' or '}}' in object at byte {}", self.pos)),
+            }
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, String> {
+        self.pos += 1; // '['
+        let mut arr = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonValue::Arr(arr));
+        }
+        loop {
+            let val = self.parse_value(depth)?;
+            arr.push(val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Arr(arr));
+                }
+                _ => return Err(format!("expected ',' or ']' in array at byte {}", self.pos)),
+            }
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        self.pos += 1; // '"'
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let Some(&esc) = self.bytes.get(self.pos) else {
+                    return Err("unterminated string escape".to_string());
+                };
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000C}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        let ch = char::from_u32(code).ok_or_else(|| "invalid unicode escape".to_string())?;
+                        out.push(ch);
+                    }
+                    _ => return Err(format!("invalid JSON escape at byte {}", self.pos)),
+                }
+            } else {
+                // Consume valid UTF-8 slice up to the next '"' or '\\'.
+                let start = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'"' && self.bytes[self.pos] != b'\\' {
+                    self.pos += 1;
+                }
+                let slice = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
+                out.push_str(slice);
+            }
+        }
+        Err("unterminated JSON string".to_string())
+    }
+
+    fn parse_hex4(&mut self) -> Result<u32, String> {
+        if self.pos + 4 > self.bytes.len() {
+            return Err("incomplete \\uXXXX escape".to_string());
+        }
+        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4]).map_err(|_| "invalid hex escape".to_string())?;
+        self.pos += 4;
+        u32::from_str_radix(s, 16).map_err(|_| "invalid hex digits in \\uXXXX".to_string())
+    }
+
+    fn parse_number(&mut self) -> Result<f64, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        while let Some(b) = self.peek() {
+            if b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "invalid number".to_string())?;
+        s.parse::<f64>().map_err(|_| format!("invalid JSON number `{s}`"))
+    }
+
+    fn expect_lit(&mut self, lit: &[u8], val: JsonValue) -> Result<JsonValue, String> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(val)
+        } else {
+            Err(format!("unexpected JSON literal at byte {}", self.pos))
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(b) = self.peek() {
+            if matches!(b, b' ' | b'\n' | b'\r' | b'\t') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_spec_renders_multi_panel_svg() {
+        let spec = r##"{
+            "width": 520,
+            "height": 240,
+            "grid": [1, 2],
+            "panel_letters": true,
+            "background": "#ffffff",
+            "panels": [
+                {
+                    "title": "Line + Band",
+                    "xlabel": "$x$",
+                    "ylabel": "$y$",
+                    "grid": true,
+                    "open_frame": true,
+                    "legend": "best",
+                    "series": [
+                        {"type": "fill_between", "x": [0, 1, 2], "y1": [0.2, 1.2, 4.2], "y2": [0.0, 0.8, 3.8], "color": "steel_blue", "alpha": 0.2},
+                        {"type": "line", "x": [0, 1, 2], "y": [0, 1, 4], "label": "$x^2$", "color": "steel_blue", "marker": "o"}
+                    ]
+                },
+                {
+                    "title": "Bars",
+                    "series": [
+                        {"type": "bar", "categories": ["A", "B", "C"], "values": [5, 12, 8], "value_labels": "edge", "color": "terracotta"}
+                    ]
+                }
+            ]
+        }"##;
+        let svg = render_json(spec).expect("valid spec must render");
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains(">(a)</text>"));
+        assert!(svg.contains(">(b)</text>"));
+        assert!(svg.contains(">12</text>"));
+        assert_eq!(svg, render_json(spec).expect("deterministic"));
+    }
+
+    #[test]
+    fn csv_parser_handles_headers_and_numeric_indices() {
+        let csv = "# comment\neps,sig1,sig2\n0.0,0.0,0.0\n0.1,50.0,45.0\n0.2,80.0,70.0\n";
+        let table = parse_csv(csv).expect("csv parses");
+        assert_eq!(table.headers, vec!["eps", "sig1", "sig2"]);
+        assert_eq!(table.column("eps").unwrap(), vec![0.0, 0.1, 0.2]);
+        assert_eq!(table.column("2").unwrap(), vec![0.0, 45.0, 70.0]);
+    }
+}

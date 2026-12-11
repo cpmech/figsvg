@@ -53,7 +53,7 @@ pub fn arrow_head(c: &mut Canvas, tip: Pt, dir: Pt, stroke: &Stroke) {
     let side = scale(perpendicular(unit), ARROW_HALF_WIDTH_PX);
     let left = add(base, side);
     let right = add(base, scale(side, -1.0));
-    c.polygon(&[tip, left, right], stroke, Some(stroke.color));
+    c.polygon(&[tip, left, right], stroke, Some(stroke.color.fill()));
 }
 
 /// Draws a load arrow with its tip at `tip` and a shaft of `length` along `dir`.

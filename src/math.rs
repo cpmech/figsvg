@@ -1,16 +1,21 @@
-//! A tiny LaTeX subset typeset into a [`Label`].
+//! A tiny LaTeX subset typesetter, inline `$...$` rich-text renderer, and glyph-width estimator.
 //!
-//! The module turns a small math expression into one SVG `<text>` element with nested
-//! `<tspan>`s, ready for [`Canvas::label`](crate::Canvas::label). It reads no font metrics
-//! and invokes no external tool, so it cannot report an advance width.
+//! The module turns math expressions or mixed text + `$...$` strings into one SVG `<text>`
+//! element with nested `<tspan>`s, ready for [`Canvas::label`](crate::Canvas::label) or
+//! [`Canvas::rich_text`](crate::Canvas::rich_text). No external TeX engine or font file is read;
+//! layout width estimates come from an embedded approximate Libertinus Serif advance table.
 //!
 //! Supported constructs:
 //!
 //! - Greek letters (`\alpha` through `\omega`, `\Gamma` through `\Omega`, plus `\varepsilon`,
-//!   `\vartheta`, `\varrho`, `\varsigma`, and `\varphi`) and the operators `\pm`, `\mp`,
+//!   `\vartheta`, `\varrho`, `\varsigma`, and `\varphi`) and operators/symbols `\pm`, `\mp`,
 //!   `\cdot`, `\times`, `\le`, `\ge`, `\ne`, `\approx`, `\to`, `\rightarrow`, `\leftarrow`,
 //!   `\Rightarrow`, `\Leftarrow`, `\leftrightarrow`, `\equiv`, `\in`, `\notin`, `\Vert`,
-//!   `\|`, `\infty`, `\partial`, `\nabla`, plus spacing commands `\,`, `\;`, `\:`, `\quad`.
+//!   `\|`, `\infty`, `\partial`, `\nabla`, `\circ`, `\ell`, `\propto`, `\sim`, `\perp`,
+//!   `\parallel`, `\angle`, `\sum`, `\int`, plus spacing commands `\,`, `\;`, `\:`, `\quad`.
+//! - Upright operator names `\sin`, `\cos`, `\tan`, `\ln`, `\log`, `\exp`, `\min`, `\max`,
+//!   `\det`, `\tr`.
+//! - Combining accents `\hat{x}`, `\bar{x}`, `\tilde{x}`, `\dot{x}`.
 //! - Scripts `_x`, `_{ab}`, `^x`, `^{ab}` at 0.72em, with pixel `dy` shifts that return
 //!   subsequent glyphs to the enclosing baseline.
 //! - `\sqrt{x}`, which draws the radical glyph and an overline over the radicand.
@@ -30,10 +35,8 @@
 //! since a shifted `<tspan>` would break the bar.
 
 use crate::canvas::{escape, fmt_number, Anchor, Label};
-use crate::style::Color;
-
-/// A static error message returned by [`label`] and [`label_color`].
-pub type StrError = &'static str;
+use crate::geom::Pt;
+use crate::style::{Color, StrError};
 
 /// Scale of a script relative to the enclosing run.
 const SCRIPT_SCALE: f64 = 0.72;
@@ -61,10 +64,10 @@ const DFRAC_ALONE: StrError = "\\dfrac must stand alone as the entire expression
 
 /// Typesets a limited math expression in black ink into a label ready for `Canvas::label`.
 ///
-/// Place the returned label with [`Anchor::StartBaseline`]
-/// (or centered on the origin for a standalone `\dfrac`); its width is not measured, so
-/// anchors that shift by width have no horizontal effect. The reported width is `0.0`,
-/// and the height and depth are fixed approximations of 1.75em and 0.7em.
+/// Place the returned label with [`Anchor::StartBaseline`] (or centered on the origin for a
+/// standalone `\dfrac`). The reported `width_px` is `0.0` so `Canvas::label` does not apply an
+/// estimated horizontal shift on top of SVG's `text-anchor`; use [`estimate_math_width`] when an
+/// approximate bounding width is needed for layout.
 ///
 /// # Errors
 ///
@@ -101,11 +104,7 @@ pub fn label_aligned(expr: &str, size_px: f64, anchor: Anchor, color: Color) -> 
         return Err("font size must be finite and positive");
     }
     let parsed = Parser::new(expr).parse()?;
-    let text_anchor = match anchor {
-        Anchor::StartBaseline | Anchor::StartTop | Anchor::StartBottom => "start",
-        Anchor::MiddleBaseline | Anchor::MiddleTop | Anchor::MiddleBottom => "middle",
-        Anchor::EndBaseline | Anchor::EndTop | Anchor::EndBottom => "end",
-    };
+    let text_anchor = anchor.horizontal();
     let mut fragment = format!(
         "<text x=\"0\" y=\"0\" font-family=\"Libertinus Serif\" font-size=\"{}\" fill=\"{}\" text-anchor=\"{}\" dominant-baseline=\"auto\">",
         fmt_number(size_px),
@@ -118,8 +117,8 @@ pub fn label_aligned(expr: &str, size_px: f64, anchor: Anchor, color: Color) -> 
             render(&nodes, size_px, 0.0, &mut current_y, &mut fragment)?;
         }
         Expr::Stacked { numerator, denominator } => {
-            render_fraction_part(&numerator, NUMERATOR_DY * size_px, false, size_px, &mut fragment)?;
-            render_fraction_part(&denominator, DENOMINATOR_DY * size_px, true, size_px, &mut fragment)?;
+            render_fraction_part(&numerator, 0.0, NUMERATOR_DY * size_px, false, size_px, &mut fragment)?;
+            render_fraction_part(&denominator, 0.0, DENOMINATOR_DY * size_px, true, size_px, &mut fragment)?;
         }
     }
     fragment.push_str("</text>");
@@ -129,6 +128,278 @@ pub fn label_aligned(expr: &str, size_px: f64, anchor: Anchor, color: Color) -> 
         height_px: HEIGHT_EM * size_px,
         depth_px: DEPTH_EM * size_px,
     })
+}
+
+/// Estimates the advance width, in pixels, of plain Libertinus Serif text at `size_px`.
+pub fn estimate_text_width(text: &str, size_px: f64) -> f64 {
+    if !size_px.is_finite() || size_px <= 0.0 {
+        return 0.0;
+    }
+    let plain = Style {
+        italic: false,
+        bold: false,
+        underline: false,
+    };
+    text.chars().map(|ch| char_em_width(ch, plain)).sum::<f64>() * size_px
+}
+
+/// Estimates the advance width, in pixels, of a math expression at `size_px`.
+///
+/// Falls back to [`estimate_text_width`] if `expr` fails to parse.
+pub fn estimate_math_width(expr: &str, size_px: f64) -> f64 {
+    if !size_px.is_finite() || size_px <= 0.0 {
+        return 0.0;
+    }
+    match Parser::new(expr).parse() {
+        Ok(Expr::Inline(nodes)) => estimate_nodes_em(&nodes) * size_px,
+        Ok(Expr::Stacked { numerator, denominator }) => estimate_nodes_em(&numerator).max(estimate_nodes_em(&denominator)) * size_px,
+        Err(_) => estimate_text_width(expr, size_px),
+    }
+}
+
+/// Estimates the advance width, in pixels, of mixed plain text and inline `$...$` math spans.
+pub fn estimate_rich_width(text: &str, size_px: f64) -> f64 {
+    if !size_px.is_finite() || size_px <= 0.0 {
+        return 0.0;
+    }
+    let segments = split_rich_segments(text);
+    let mut total_em = 0.0;
+    let plain = Style {
+        italic: false,
+        bold: false,
+        underline: false,
+    };
+    for seg in segments {
+        match seg {
+            RichSegment::Plain(s) => {
+                total_em += s.chars().map(|ch| char_em_width(ch, plain)).sum::<f64>();
+            }
+            RichSegment::Math(expr) => match Parser::new(&expr).parse() {
+                Ok(Expr::Inline(nodes)) => total_em += estimate_nodes_em(&nodes),
+                Ok(Expr::Stacked { numerator, denominator }) => {
+                    total_em += estimate_nodes_em(&numerator).max(estimate_nodes_em(&denominator));
+                }
+                Err(_) => {
+                    total_em += expr.chars().map(|ch| char_em_width(ch, plain)).sum::<f64>();
+                }
+            },
+        }
+    }
+    total_em * size_px
+}
+
+/// Renders mixed plain text and inline `$...$` math spans into one SVG `<text>` element at `at`.
+///
+/// Escaped `\$` produces a literal dollar sign. If a `$...$` span fails to parse as valid math,
+/// it falls back to literal upright text so plot labels never drop or panic.
+pub(crate) fn render_rich_text(text: &str, at: Pt, size_px: f64, anchor: Anchor, color: Color) -> String {
+    let segments = split_rich_segments(text);
+    let has_math = segments.iter().any(|seg| matches!(seg, RichSegment::Math(_)));
+    if !has_math {
+        let plain: String = segments
+            .into_iter()
+            .map(|seg| match seg {
+                RichSegment::Plain(s) | RichSegment::Math(s) => s,
+            })
+            .collect();
+        return format!(
+            "<text x=\"{}\" y=\"{}\" font-family=\"Libertinus Serif\" font-size=\"{}\" fill=\"{}\" text-anchor=\"{}\" dominant-baseline=\"{}\">{}</text>",
+            fmt_number(at[0]),
+            fmt_number(at[1]),
+            fmt_number(size_px),
+            color.to_hex(),
+            anchor.horizontal(),
+            anchor.vertical(),
+            escape(&plain)
+        );
+    }
+
+    // Shift baseline vertically for Top/Bottom anchors so `dominant-baseline="auto"` keeps
+    // script `dy` offsets consistent across SVG renderers including librsvg.
+    let baseline_y = match anchor {
+        Anchor::StartBaseline | Anchor::MiddleBaseline | Anchor::EndBaseline => at[1],
+        Anchor::StartTop | Anchor::MiddleTop | Anchor::EndTop => at[1] + size_px * 0.78,
+        Anchor::StartBottom | Anchor::MiddleBottom | Anchor::EndBottom => at[1] - size_px * 0.22,
+    };
+
+    // Standalone stacked fraction: `$\\dfrac{a}{b}$` as the sole content.
+    if segments.len() == 1 {
+        if let RichSegment::Math(expr) = &segments[0] {
+            if let Ok(Expr::Stacked { numerator, denominator }) = Parser::new(expr).parse() {
+                let mut out = format!(
+                    "<text x=\"{}\" y=\"{}\" font-family=\"Libertinus Serif\" font-size=\"{}\" fill=\"{}\" text-anchor=\"{}\" dominant-baseline=\"auto\">",
+                    fmt_number(at[0]),
+                    fmt_number(baseline_y),
+                    fmt_number(size_px),
+                    color.to_hex(),
+                    anchor.horizontal()
+                );
+                let mut body = String::new();
+                let ok_num = render_fraction_part(&numerator, at[0], baseline_y + NUMERATOR_DY * size_px, false, size_px, &mut body);
+                let ok_den = render_fraction_part(&denominator, at[0], baseline_y + DENOMINATOR_DY * size_px, true, size_px, &mut body);
+                if ok_num.is_ok() && ok_den.is_ok() {
+                    out.push_str(&body);
+                    out.push_str("</text>");
+                    return out;
+                }
+            }
+        }
+    }
+
+    let plain_style = Style {
+        italic: false,
+        bold: false,
+        underline: false,
+    };
+    let mut nodes: Vec<Node> = Vec::new();
+    for seg in segments {
+        match seg {
+            RichSegment::Plain(s) => {
+                for ch in s.chars() {
+                    push_run(&mut nodes, ch, plain_style);
+                }
+            }
+            RichSegment::Math(expr) => match Parser::new(&expr).parse() {
+                Ok(Expr::Inline(parsed)) => nodes.extend(parsed),
+                Ok(Expr::Stacked { numerator, denominator }) => {
+                    nodes.push(Node::Frac { numerator, denominator });
+                }
+                Err(_) => {
+                    for ch in expr.chars() {
+                        push_run(&mut nodes, ch, plain_style);
+                    }
+                }
+            },
+        }
+    }
+
+    let mut body = String::new();
+    let mut current_y = 0.0;
+    if render(&nodes, size_px, 0.0, &mut current_y, &mut body).is_err() {
+        body = escape(text);
+    }
+    format!(
+        "<text x=\"{}\" y=\"{}\" font-family=\"Libertinus Serif\" font-size=\"{}\" fill=\"{}\" text-anchor=\"{}\" dominant-baseline=\"auto\">{}</text>",
+        fmt_number(at[0]),
+        fmt_number(baseline_y),
+        fmt_number(size_px),
+        color.to_hex(),
+        anchor.horizontal(),
+        body
+    )
+}
+
+/// One segment of a mixed plain-text and `$...$` math string.
+enum RichSegment {
+    Plain(String),
+    Math(String),
+}
+
+/// Splits `input` into alternating plain text and `$...$` math spans, honoring `\$`.
+fn split_rich_segments(input: &str) -> Vec<RichSegment> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut in_math = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'$') {
+            chars.next();
+            current.push('$');
+            continue;
+        }
+        if ch == '$' {
+            if in_math {
+                if !current.is_empty() {
+                    segments.push(RichSegment::Math(std::mem::take(&mut current)));
+                }
+                in_math = false;
+            } else {
+                if !current.is_empty() {
+                    segments.push(RichSegment::Plain(std::mem::take(&mut current)));
+                }
+                in_math = true;
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        if in_math {
+            // Unclosed `$`: treat literally with its leading `$`.
+            let mut literal = String::with_capacity(current.len() + 1);
+            literal.push('$');
+            literal.push_str(&current);
+            segments.push(RichSegment::Plain(literal));
+        } else {
+            segments.push(RichSegment::Plain(current));
+        }
+    }
+    segments
+}
+
+/// Estimates the advance width of parsed math nodes in em units.
+fn estimate_nodes_em(nodes: &[Node]) -> f64 {
+    let mut width = 0.0;
+    for node in nodes {
+        match node {
+            Node::Run(text, style) => {
+                width += text.chars().map(|ch| char_em_width(ch, *style)).sum::<f64>();
+            }
+            Node::Script { body, .. } => {
+                width += estimate_nodes_em(body) * SCRIPT_SCALE;
+            }
+            Node::Sqrt(body) => {
+                width += 0.56 + estimate_nodes_em(body);
+            }
+            Node::Frac { numerator, denominator } => {
+                width += estimate_nodes_em(numerator) + 0.34 + estimate_nodes_em(denominator);
+            }
+        }
+    }
+    width
+}
+
+/// Approximate advance width of a character in Libertinus Serif, in ems.
+fn char_em_width(ch: char, style: Style) -> f64 {
+    // Zero-width combining marks add no advance width.
+    if matches!(ch, '\u{0300}'..='\u{036F}') {
+        return 0.0;
+    }
+    let base = match ch {
+        ' ' => 0.25,
+        '\u{2009}' => 0.17,
+        '\u{2005}' => 0.25,
+        '\u{2003}' => 1.0,
+        'i' | 'j' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '\'' | '|' => 0.28,
+        'f' | 'r' | 't' | '(' | ')' | '[' | ']' | '/' | '\\' | '`' => 0.34,
+        '-' | '−' | '–' => 0.44,
+        '1' => 0.48,
+        '0'..='9' => 0.50,
+        'a' | 'c' | 'e' | 'g' | 'o' | 's' | 'v' | 'x' | 'z' => 0.46,
+        'b' | 'd' | 'h' | 'k' | 'n' | 'p' | 'q' | 'u' | 'y' => 0.52,
+        'm' | 'w' => 0.76,
+        'J' | 'L' | 'F' | 'P' | 'S' | 'E' | 'Z' => 0.58,
+        'A'..='Z' => {
+            if matches!(ch, 'M' | 'W') {
+                0.88
+            } else if matches!(ch, 'G' | 'H' | 'N' | 'O' | 'Q' | 'U') {
+                0.72
+            } else {
+                0.65
+            }
+        }
+        '+' | '=' | '<' | '>' | '±' | '∓' | '×' | '≤' | '≥' | '≠' | '≈' | '≡' | '∈' | '∉' | '∼' | '∝' => 0.58,
+        '⋅' | '°' => 0.32,
+        '→' | '←' | '⇒' | '⇐' | '↔' | '∞' => 0.85,
+        'α' | 'β' | 'γ' | 'δ' | 'ε' | 'ϵ' | 'ζ' | 'η' | 'θ' | 'ϑ' | 'κ' | 'λ' | 'μ' | 'ν' | 'ξ' | 'π' | 'ρ' | 'ϱ' | 'σ' | 'ς' | 'τ' | 'υ' | 'ϕ'
+        | 'φ' | 'χ' | 'ψ' | 'ω' => 0.54,
+        'ι' => 0.32,
+        'Γ' | 'Δ' | 'Θ' | 'Λ' | 'Ξ' | 'Π' | 'Σ' | 'Υ' | 'Φ' | 'Ψ' | 'Ω' => 0.72,
+        '₀'..='₉' | '⁰'..='⁹' | '₊'..='₎' | '⁺'..='⁾' => 0.38,
+        _ => 0.54,
+    };
+    let factor = if style.bold { 1.06 } else { 1.0 };
+    base * factor
 }
 
 /// The style of a text run.
@@ -301,7 +572,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         match name {
-            "sin" | "cos" | "tan" | "ln" | "exp" | "min" | "max" | "det" | "tr" => {
+            "sin" | "cos" | "tan" | "ln" | "log" | "exp" | "min" | "max" | "det" | "tr" => {
                 for ch in name.chars() {
                     push_run(
                         nodes,
@@ -323,6 +594,19 @@ impl<'a> Parser<'a> {
                     underline: mode.underline,
                 },
             ),
+            "hat" | "bar" | "tilde" | "dot" => {
+                let mark = match name {
+                    "hat" => '\u{0302}',
+                    "bar" => '\u{0304}',
+                    "tilde" => '\u{0303}',
+                    _ => '\u{0307}',
+                };
+                let mut body = self.parse_argument(mode)?;
+                if let Some(Node::Run(text, _)) = body.last_mut() {
+                    text.push(mark);
+                }
+                nodes.extend(body);
+            }
             "sqrt" => {
                 let body = self.parse_argument(mode)?;
                 reject_space(&body)?;
@@ -358,7 +642,7 @@ impl<'a> Parser<'a> {
                 })?;
                 nodes.extend(run);
             }
-            "bm" => {
+            "bm" | "boldsymbol" => {
                 let run = self.parse_argument(StyleMode { bold: true, ..mode })?;
                 nodes.extend(run);
             }
@@ -463,6 +747,12 @@ fn lookup(name: &str) -> Option<(char, bool)> {
         "infty" => Some('∞'),
         "partial" => Some('∂'),
         "nabla" => Some('∇'),
+        "ell" => Some('ℓ'),
+        "circ" | "deg" => Some('°'),
+        "star" => Some('⋆'),
+        "angle" => Some('∠'),
+        "sum" => Some('∑'),
+        "int" => Some('∫'),
         _ => None,
     };
     if let Some(ch) = ordinary {
@@ -485,6 +775,10 @@ fn lookup(name: &str) -> Option<(char, bool)> {
         "equiv" => '≡',
         "in" => '∈',
         "notin" => '∉',
+        "propto" => '∝',
+        "sim" => '∼',
+        "perp" => '⊥',
+        "parallel" => '∥',
         _ => return None,
     };
     Some((operator, false))
@@ -560,11 +854,6 @@ fn snap_delta(target_y: f64, current_y: f64) -> Option<(String, f64)> {
 }
 
 /// Writes the inline nodes of an expression while tracking the active SVG `y` baseline in pixels.
-///
-/// In SVG, a `dy` attribute on `<tspan>` shifts the text pen persistently for every
-/// glyph that follows in the enclosing `<text>`. Tracking `current_y` against the
-/// enclosing `baseline_y` lets subsequent runs and sibling scripts emit the exact
-/// compensating `dy` needed to land on their intended baselines.
 fn render(nodes: &[Node], font_size_px: f64, baseline_y: f64, current_y: &mut f64, out: &mut String) -> Result<(), StrError> {
     for node in nodes {
         match node {
@@ -607,10 +896,6 @@ fn render(nodes: &[Node], font_size_px: f64, baseline_y: f64, current_y: &mut f6
 }
 
 /// Writes a non-barred run at `baseline_y`, keeping whitespace outside any `dy`-shifted `<tspan>`.
-///
-/// Under SVG's default whitespace handling, librsvg strips a leading space at the start
-/// of a positioned `<tspan>`. Emitting leading and trailing spaces outside the shifted
-/// `<tspan>` preserves word spacing while applying `dy` on the first visible glyph.
 fn render_positioned_run(text: &str, style: Style, baseline_y: f64, current_y: &mut f64, out: &mut String) {
     let Some((dy_text, applied)) = snap_delta(baseline_y, *current_y) else {
         render_run(text, style, false, None, out);
@@ -633,10 +918,6 @@ fn render_positioned_run(text: &str, style: Style, baseline_y: f64, current_y: &
 }
 
 /// Writes the leaf runs of a barred region, with an overline on every leaf.
-///
-/// An overline on a wrapper that holds nested `<tspan>`s is not drawn by librsvg, and a
-/// shifted `<tspan>` moves the text away from the bar, so the leaves carry the
-/// decoration themselves and scripts become Unicode characters.
 fn render_barred(nodes: &[Node], out: &mut String) -> Result<(), StrError> {
     let plain = Style {
         italic: false,
@@ -664,11 +945,12 @@ fn render_barred(nodes: &[Node], out: &mut String) -> Result<(), StrError> {
     Ok(())
 }
 
-/// Writes one part of a stacked fraction centered on the label origin.
-fn render_fraction_part(nodes: &[Node], y_px: f64, barred: bool, size_px: f64, out: &mut String) -> Result<(), StrError> {
+/// Writes one part of a stacked fraction centered on `x_px`.
+fn render_fraction_part(nodes: &[Node], x_px: f64, y_px: f64, barred: bool, size_px: f64, out: &mut String) -> Result<(), StrError> {
+    let x_text = fmt_number(x_px);
     let y_text = fmt_number(y_px);
     let part_baseline = y_text.parse::<f64>().unwrap_or(0.0);
-    out.push_str(&format!("<tspan x=\"0\" y=\"{y_text}\" text-anchor=\"middle\">"));
+    out.push_str(&format!("<tspan x=\"{x_text}\" y=\"{y_text}\" text-anchor=\"middle\">"));
     if barred {
         render_barred(nodes, out)?;
     } else {
@@ -1112,6 +1394,32 @@ mod tests {
         let trig = label(r"\tan\,\phi", 10.0).unwrap();
         assert!(trig.fragment.contains("tan <tspan font-style=\"italic\">ϕ</tspan>"));
 
+        let hat = label(r"\hat{\sigma}_1", 10.0).unwrap();
+        assert!(hat.fragment.contains("σ\u{0302}"));
+
         assert_eq!(label(r"\mathbb{a}", 10.0).err(), Some("unsupported blackboard-bold symbol"));
+    }
+
+    #[test]
+    fn rich_text_renders_mixed_plain_and_inline_math() {
+        let svg = render_rich_text(r"Stress $\sigma_{zz}$ (kPa)", [10.0, 20.0], 10.0, Anchor::MiddleBaseline, Color::BLACK);
+        assert!(svg.contains("text-anchor=\"middle\""));
+        assert!(svg.contains("Stress <tspan font-style=\"italic\">σ</tspan>"));
+        assert!(svg.contains("dy=\"-1.584\">(kPa)"));
+
+        let plain = render_rich_text(r"Cost \$50", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK);
+        assert!(plain.contains(">Cost $50</text>"));
+
+        let fallback = render_rich_text(r"Bad $\notacommand$ ok", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK);
+        assert!(fallback.contains("Bad \\notacommand ok"));
+    }
+
+    #[test]
+    fn width_estimators_order_strings_sensibly() {
+        let narrow = estimate_text_width("iii", 10.0);
+        let wide = estimate_text_width("MMM", 10.0);
+        assert!(narrow > 0.0 && wide > narrow * 2.0);
+        let math_w = estimate_rich_width(r"$\sigma_{zz}$ (kPa)", 10.0);
+        assert!(math_w > 20.0 && math_w < 90.0);
     }
 }

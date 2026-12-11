@@ -4,6 +4,47 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Pure-Rust publication plotting in `figsvg::plot`: `Axes`, multi-panel `Figure` (grids, spanning
+  cells, super-title, automatic panel letters), `LinePlot` (lines, dashes, markers, hollow markers,
+  scatter), `FillBetween` (shaded bands with crossing interpolation), `RefLine` (`hline`, `vline`,
+  `cross`, `ray`), `BarPlot` (vertical, horizontal, stacked, grouped, error bars, value labels),
+  `Histogram` (`Bar`, `BarStacked`, `Step`, `StepFilled`, auto Freedman-Diaconis/Sturges bins,
+  density normalization), `Colormap` (`Viridis`, `Cividis`, `Inferno`, `RdBu`, `CoolWarm`,
+  `Terrain`, `Greys`, `Custom`), 2D `ContourPlot` (rectilinear grids + unstructured triangulations,
+  Sutherland-Hodgman iso-band clipping, chained iso-lines, highlighted selected level, inline
+  labels, mesh overlay, vertical colorbar), `SlopeIcon` (linear & log-log slope triangles),
+  `InsetSpec` (magnified zoom insets with corner connectors), nice ticks (`Linear`, `Log10` with
+  sub-decade labels, `MultipleOfPi`, custom), and `Legend` (`Best` least-overlap placement,
+  corners, outside top/bottom/right, multi-column).
+- Technical diagram helpers in `figsvg::diagram`: 2D polygonal/FEM mesh rendering (`draw_mesh_2d`,
+  `draw_mesh_2d_data`, `MeshStyle`) with boundary edge emphasis and node/cell IDs, plus flowchart
+  primitives (`flow_node`, `flow_arrow`, `flow_connect`, `flow_group_box`, `FlowShape`,
+  `FlowStyle`).
+- Zero-dependency declarative JSON/CSV spec renderer (`figsvg::spec`) and CLI binary
+  (`src/bin/figsvg.rs` with `render`, `plot`, and `schema` subcommands) for agents and pipelines.
+- `Canvas` enhancements: `PathBuilder`, `ellipse`, `arc`, `marker`, `set_background`, `rich_text`
+  (automatic inline `$...$` math typesetting), and `rich_text_rotated`.
+- `style` enhancements: `Fill` (solid and translucent opacity), `LineStyle` (`Solid`, `Dashed`,
+  `Dotted`, `DashDot`, custom dash patterns), `Stroke::none`/`curve`/`with_style`/`with_opacity`,
+  `Marker`/`MarkerStyle`, `Color::parse`, and the 7-color publication `PALETTE` (`FOREST`, `OCHRE`,
+  `SLATE`, `CRIMSON`).
+- `geom` additions: `Rect`, `linspace`, and `sample_grid`.
+- `math` additions: approximate Libertinus Serif width estimators (`estimate_text_width`,
+  `estimate_math_width`, `estimate_rich_width`), inline `$...$` rich-text rendering, combining
+  accents (`\hat`, `\bar`, `\tilde`, `\dot`), and additional operators/symbols.
+- Visual showcase examples: `examples/plot_sheet.rs`, `examples/bar_hist_sheet.rs`,
+  `examples/contour_sheet.rs`, and `examples/diagram_sheet.rs`.
+
+### Changed
+
+- `Canvas` filled primitives now take `Option<Fill>` instead of `Option<Color>` (use
+  `color.fill()` or `color.fill_alpha(alpha)`), and `Stroke` uses `LineStyle` + `opacity`.
+- Enforced `#![forbid(unsafe_code)]` at the crate root.
+
 ## [1.1.1] - 2026-12-10
 
 ### Fixed

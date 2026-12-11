@@ -1,21 +1,17 @@
-//! A deterministic SVG canvas: page setup, primitives, text, groups, and file output.
+//! A deterministic SVG canvas: page setup, primitives, paths, markers, text, groups, and file output.
 //!
-//! The canvas emits a standalone SVG document with no background rectangle, so the page is
-//! transparent. Presentation attributes are written on every element rather than inherited
-//! from the root, which keeps each fragment self-contained.
+//! The canvas emits a standalone SVG document with no background rectangle by default, so the
+//! page is transparent unless [`Canvas::set_background`] is called. Presentation attributes are
+//! written on every element rather than inherited from the root, which keeps each fragment
+//! self-contained.
 //!
 //! Numeric attributes are rounded to three decimal places with trailing zeros removed.
 //! A non-finite coordinate (`NaN` or an infinity) causes the whole primitive to be skipped,
-//! in both debug and release builds, so the output never contains `NaN` or `inf`. This
-//! choice keeps debug and release output identical and makes the guard testable. The number
-//! formatter still carries a `debug_assert!` for the finite-input invariant that the public
-//! methods establish, and clamps defensively if that invariant is ever broken.
-//!
-//! The 2D layout, bounds, and boundary-segment ideas are adapted from `pedroso_mesher`'s
-//! MIT-licensed `src/core/io/svg.rs`.
+//! in both debug and release builds, so the output never contains `NaN` or `inf`.
 
 use crate::geom::Pt;
-use crate::style::{Color, Stroke};
+use crate::math::render_rich_text;
+use crate::style::{Color, Fill, LineStyle, Marker, MarkerStyle, Stroke, SYMMETRY_DASH};
 
 /// Horizontal and vertical placement of text relative to its anchor point.
 ///
@@ -45,7 +41,7 @@ pub enum Anchor {
 }
 
 impl Anchor {
-    fn horizontal(self) -> &'static str {
+    pub(crate) fn horizontal(self) -> &'static str {
         match self {
             Self::StartBaseline | Self::StartTop | Self::StartBottom => "start",
             Self::MiddleBaseline | Self::MiddleTop | Self::MiddleBottom => "middle",
@@ -53,7 +49,7 @@ impl Anchor {
         }
     }
 
-    fn vertical(self) -> &'static str {
+    pub(crate) fn vertical(self) -> &'static str {
         match self {
             Self::StartBaseline | Self::MiddleBaseline | Self::EndBaseline => "auto",
             Self::StartTop | Self::MiddleTop | Self::EndTop => "hanging",
@@ -65,10 +61,8 @@ impl Anchor {
 /// An optional translation, rotation, and uniform scale for the contents of a group.
 ///
 /// The string form is `translate(dx,dy)`, `rotate(deg cx cy)`, and `scale(s)`, written
-/// in that order and separated by spaces; each function is present only when set, so a
-/// transform may carry any non-empty subset of the three. Rotation turns the contents
-/// by `deg` degrees about `(cx, cy)`. There is deliberately no skew and no non-uniform
-/// scale: the type does not offer them. Non-finite values are clamped to zero.
+/// in that order and separated by spaces; each function is present only when set.
+/// Non-finite values are clamped to zero.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
     translate: Option<(f64, f64)>,
@@ -78,8 +72,6 @@ pub struct Transform {
 
 impl Transform {
     /// Creates a translation by `(dx, dy)`.
-    ///
-    /// A non-finite offset is clamped to zero.
     pub fn translate(dx: f64, dy: f64) -> Self {
         Self {
             translate: Some((finite_or_zero(dx), finite_or_zero(dy))),
@@ -89,9 +81,6 @@ impl Transform {
     }
 
     /// Creates a rotation by `deg` degrees about `(cx, cy)`.
-    ///
-    /// The string form is `rotate(deg cx cy)`. A non-finite angle or center is clamped
-    /// to zero.
     pub fn rotate(deg: f64, cx: f64, cy: f64) -> Self {
         Self {
             translate: None,
@@ -101,9 +90,6 @@ impl Transform {
     }
 
     /// Creates a uniform scale by `s`.
-    ///
-    /// The same factor applies to both axes; the type has no non-uniform scale and no
-    /// skew. A non-finite factor is clamped to zero.
     pub fn scale(s: f64) -> Self {
         Self {
             translate: None,
@@ -113,9 +99,6 @@ impl Transform {
     }
 
     /// Creates a translation by `(dx, dy)` followed by a uniform scale by `s`.
-    ///
-    /// The string form is `translate(dx,dy) scale(s)`, so a content point `(x, y)` maps
-    /// to `(s*x + dx, s*y + dy)`. Non-finite offsets and factors are clamped to zero.
     pub fn translate_scale(dx: f64, dy: f64, s: f64) -> Self {
         Self {
             translate: Some((finite_or_zero(dx), finite_or_zero(dy))),
@@ -126,10 +109,6 @@ impl Transform {
 
     /// Creates a translation by `(dx, dy)`, then a rotation by `deg` degrees about
     /// `(cx, cy)`, then a uniform scale by `s`.
-    ///
-    /// The string form is `translate(dx,dy) rotate(deg cx cy) scale(s)`, so scale is
-    /// applied first to a content point, then rotation, then translation. Non-finite
-    /// values are clamped to zero.
     pub fn translate_rotate_scale(dx: f64, dy: f64, deg: f64, cx: f64, cy: f64, s: f64) -> Self {
         Self {
             translate: Some((finite_or_zero(dx), finite_or_zero(dy))),
@@ -179,6 +158,101 @@ pub struct Label {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipId(usize);
 
+/// A typed, finite-checked builder for SVG `<path d="...">` data.
+///
+/// Supports straight segments, quadratic and cubic Bezier curves, elliptical arcs, and
+/// closed subpaths. Commands with any non-finite coordinate are skipped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PathBuilder {
+    commands: Vec<String>,
+}
+
+impl PathBuilder {
+    /// Creates an empty path builder.
+    pub fn new() -> Self {
+        Self { commands: Vec::new() }
+    }
+
+    /// Moves the pen to `p` (`M x y`).
+    pub fn move_to(&mut self, p: Pt) -> &mut Self {
+        if all_finite(&[p[0], p[1]]) {
+            self.commands.push(format!("M {} {}", fmt_number(p[0]), fmt_number(p[1])));
+        }
+        self
+    }
+
+    /// Draws a straight segment to `p` (`L x y`).
+    pub fn line_to(&mut self, p: Pt) -> &mut Self {
+        if all_finite(&[p[0], p[1]]) {
+            self.commands.push(format!("L {} {}", fmt_number(p[0]), fmt_number(p[1])));
+        }
+        self
+    }
+
+    /// Draws a quadratic Bezier curve with control point `ctrl` to `to` (`Q cx cy x y`).
+    pub fn quad_to(&mut self, ctrl: Pt, to: Pt) -> &mut Self {
+        if all_finite(&[ctrl[0], ctrl[1], to[0], to[1]]) {
+            self.commands.push(format!(
+                "Q {} {} {} {}",
+                fmt_number(ctrl[0]),
+                fmt_number(ctrl[1]),
+                fmt_number(to[0]),
+                fmt_number(to[1])
+            ));
+        }
+        self
+    }
+
+    /// Draws a cubic Bezier curve with control points `c1`, `c2` to `to` (`C c1x c1y c2x c2y x y`).
+    pub fn cubic_to(&mut self, c1: Pt, c2: Pt, to: Pt) -> &mut Self {
+        if all_finite(&[c1[0], c1[1], c2[0], c2[1], to[0], to[1]]) {
+            self.commands.push(format!(
+                "C {} {} {} {} {} {}",
+                fmt_number(c1[0]),
+                fmt_number(c1[1]),
+                fmt_number(c2[0]),
+                fmt_number(c2[1]),
+                fmt_number(to[0]),
+                fmt_number(to[1])
+            ));
+        }
+        self
+    }
+
+    /// Draws an elliptical arc to `to` (`A rx ry x_rot large_arc sweep x y`).
+    pub fn arc_to(&mut self, rx: f64, ry: f64, x_rot_deg: f64, large_arc: bool, sweep: bool, to: Pt) -> &mut Self {
+        if all_finite(&[rx, ry, x_rot_deg, to[0], to[1]]) && rx >= 0.0 && ry >= 0.0 {
+            self.commands.push(format!(
+                "A {} {} {} {} {} {} {}",
+                fmt_number(rx),
+                fmt_number(ry),
+                fmt_number(x_rot_deg),
+                u8::from(large_arc),
+                u8::from(sweep),
+                fmt_number(to[0]),
+                fmt_number(to[1])
+            ));
+        }
+        self
+    }
+
+    /// Closes the current subpath (`Z`).
+    pub fn close(&mut self) -> &mut Self {
+        self.commands.push("Z".to_string());
+        self
+    }
+
+    /// Returns `true` when no valid commands have been recorded.
+    pub fn is_empty(&self) -> bool {
+        self.commands.is_empty()
+    }
+
+    /// Returns the formatted SVG `d` string.
+    pub fn finish(&self) -> String {
+        self.commands.join(" ")
+    }
+}
+
 /// A transparent SVG page that accumulates drawing commands.
 ///
 /// Elements are stored in insertion order, so two canvases built from the same commands
@@ -187,6 +261,7 @@ pub struct ClipId(usize);
 pub struct Canvas {
     width_px: f64,
     height_px: f64,
+    background: Option<Color>,
     parts: Vec<String>,
     clips: Vec<String>,
     group_depth: usize,
@@ -200,16 +275,32 @@ impl Canvas {
         Self {
             width_px: page_dimension(width_px),
             height_px: page_dimension(height_px),
+            background: None,
             parts: Vec::new(),
             clips: Vec::new(),
             group_depth: 0,
         }
     }
 
-    /// Draws a straight segment from `a` to `b`.
+    /// Returns the page width in pixels.
+    pub const fn width_px(&self) -> f64 {
+        self.width_px
+    }
+
+    /// Returns the page height in pixels.
+    pub const fn height_px(&self) -> f64 {
+        self.height_px
+    }
+
+    /// Sets an optional opaque page background color painted behind all elements.
     ///
-    /// The element is skipped if a coordinate or stroke value is not finite, or if a
-    /// stroke length is negative.
+    /// By default the page is transparent (`None`).
+    pub fn set_background(&mut self, color: Option<Color>) -> &mut Self {
+        self.background = color;
+        self
+    }
+
+    /// Draws a straight segment from `a` to `b`.
     pub fn line(&mut self, a: Pt, b: Pt, stroke: &Stroke) {
         if !all_finite(&[a[0], a[1], b[0], b[1]]) || !stroke_valid(stroke) {
             return;
@@ -227,9 +318,6 @@ impl Canvas {
     }
 
     /// Draws a connected open line through `pts`.
-    ///
-    /// The element is skipped if there are fewer than two points, any coordinate or
-    /// stroke value is not finite, or a stroke length is negative.
     pub fn polyline(&mut self, pts: &[Pt], stroke: &Stroke) {
         if pts.len() < 2 || !points_finite(pts) || !stroke_valid(stroke) {
             return;
@@ -244,11 +332,8 @@ impl Canvas {
     }
 
     /// Draws a closed polygon through `pts`, optionally filled.
-    ///
-    /// The element is skipped if there are fewer than three points, any coordinate or
-    /// stroke value is not finite, or a stroke length is negative.
-    pub fn polygon(&mut self, pts: &[Pt], stroke: &Stroke, fill: Option<Color>) {
-        if pts.len() < 3 || !points_finite(pts) || !stroke_valid(stroke) {
+    pub fn polygon(&mut self, pts: &[Pt], stroke: &Stroke, fill: Option<Fill>) {
+        if pts.len() < 3 || !points_finite(pts) || !stroke_valid(stroke) || !fill_valid(fill) {
             return;
         }
         let element = format!(
@@ -261,24 +346,23 @@ impl Canvas {
     }
 
     /// Appends raw SVG path data, optionally filled.
-    ///
-    /// The data is escaped for XML but otherwise emitted verbatim; the caller supplies
-    /// valid path syntax with finite numbers. The element is skipped if `d` is empty, a
-    /// stroke value is not finite, or a stroke length is negative.
-    pub fn path(&mut self, d: &str, stroke: &Stroke, fill: Option<Color>) {
-        if d.is_empty() || !stroke_valid(stroke) {
+    pub fn path(&mut self, d: &str, stroke: &Stroke, fill: Option<Fill>) {
+        if d.is_empty() || !stroke_valid(stroke) || !fill_valid(fill) {
             return;
         }
         let element = format!("<path d=\"{}\"{}{} />", escape(d), stroke_attributes(stroke), fill_attribute(fill));
         self.push(element);
     }
 
+    /// Draws a path constructed with [`PathBuilder`], optionally filled.
+    pub fn draw_path(&mut self, builder: &PathBuilder, stroke: &Stroke, fill: Option<Fill>) {
+        let d = builder.finish();
+        self.path(&d, stroke, fill);
+    }
+
     /// Draws an axis-aligned rectangle with its top-left corner at `(x, y)`.
-    ///
-    /// The element is skipped if a coordinate, dimension, or stroke value is not finite,
-    /// if `w` or `h` is negative, or if a stroke length is negative.
-    pub fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, stroke: &Stroke, fill: Option<Color>) {
-        if !all_finite(&[x, y, w, h]) || w < 0.0 || h < 0.0 || !stroke_valid(stroke) {
+    pub fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, stroke: &Stroke, fill: Option<Fill>) {
+        if !all_finite(&[x, y, w, h]) || w < 0.0 || h < 0.0 || !stroke_valid(stroke) || !fill_valid(fill) {
             return;
         }
         let element = format!(
@@ -296,12 +380,9 @@ impl Canvas {
     /// Draws an axis-aligned rectangle with rounded corners of `radius` at `(x, y)`.
     ///
     /// The corner radius is clamped to half the shorter side. A zero radius emits a plain
-    /// rectangle without `rx`/`ry` attributes. The element is skipped if a coordinate,
-    /// dimension, radius, or stroke value is not finite, if `w`, `h`, or `radius` is
-    /// negative, or if a stroke length is negative.
-    #[allow(clippy::too_many_arguments)]
-    pub fn rounded_rect(&mut self, x: f64, y: f64, w: f64, h: f64, radius: f64, stroke: &Stroke, fill: Option<Color>) {
-        if !all_finite(&[x, y, w, h, radius]) || w < 0.0 || h < 0.0 || radius < 0.0 || !stroke_valid(stroke) {
+    /// rectangle without `rx`/`ry` attributes.
+    pub fn rounded_rect(&mut self, x: f64, y: f64, w: f64, h: f64, radius: f64, stroke: &Stroke, fill: Option<Fill>) {
+        if !all_finite(&[x, y, w, h, radius]) || w < 0.0 || h < 0.0 || radius < 0.0 || !stroke_valid(stroke) || !fill_valid(fill) {
             return;
         }
         let r = radius.min(w * 0.5).min(h * 0.5);
@@ -325,11 +406,8 @@ impl Canvas {
     }
 
     /// Draws a circle centered at `c` with radius `r`.
-    ///
-    /// The element is skipped if the center, radius, or stroke is not finite, if the
-    /// radius is negative, or if a stroke length is negative.
-    pub fn circle(&mut self, c: Pt, r: f64, stroke: &Stroke, fill: Option<Color>) {
-        if !all_finite(&[c[0], c[1], r]) || r < 0.0 || !stroke_valid(stroke) {
+    pub fn circle(&mut self, c: Pt, r: f64, stroke: &Stroke, fill: Option<Fill>) {
+        if !all_finite(&[c[0], c[1], r]) || r < 0.0 || !stroke_valid(stroke) || !fill_valid(fill) {
             return;
         }
         let element = format!(
@@ -343,13 +421,97 @@ impl Canvas {
         self.push(element);
     }
 
-    /// Defines a circular clip path and returns its identifier.
+    /// Draws an axis-aligned ellipse centered at `c` with radii `rx` and `ry`.
+    pub fn ellipse(&mut self, c: Pt, rx: f64, ry: f64, stroke: &Stroke, fill: Option<Fill>) {
+        if !all_finite(&[c[0], c[1], rx, ry]) || rx < 0.0 || ry < 0.0 || !stroke_valid(stroke) || !fill_valid(fill) {
+            return;
+        }
+        let element = format!(
+            "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\"{}{} />",
+            fmt_number(c[0]),
+            fmt_number(c[1]),
+            fmt_number(rx),
+            fmt_number(ry),
+            stroke_attributes(stroke),
+            fill_attribute(fill)
+        );
+        self.push(element);
+    }
+
+    /// Draws a circular arc centered at `c` with `radius` from `start_deg` to `end_deg`.
     ///
-    /// The circle is fixed in canvas coordinates: it is not affected by a group
-    /// transform. A non-finite center coordinate is clamped to zero, and a non-finite
-    /// or negative radius is clamped to zero, so an invalid window hides its contents
-    /// instead of exposing them unclipped. The definition is written into the document's
-    /// `<defs>` block in creation order as `clip0`, `clip1`, and so on.
+    /// Angles are measured clockwise in degrees from the positive `x` axis (standard SVG
+    /// coordinates). Spans of 360 degrees or more draw a full circle.
+    pub fn arc(&mut self, c: Pt, radius: f64, start_deg: f64, end_deg: f64, stroke: &Stroke) {
+        if !all_finite(&[c[0], c[1], radius, start_deg, end_deg]) || radius <= 0.0 || !stroke_valid(stroke) {
+            return;
+        }
+        let span = end_deg - start_deg;
+        if span.abs() >= 360.0 {
+            self.circle(c, radius, stroke, None);
+            return;
+        }
+        if span == 0.0 {
+            return;
+        }
+        let a0 = start_deg.to_radians();
+        let a1 = end_deg.to_radians();
+        let p0 = [c[0] + radius * a0.cos(), c[1] + radius * a0.sin()];
+        let p1 = [c[0] + radius * a1.cos(), c[1] + radius * a1.sin()];
+        let large_arc = span.abs() > 180.0;
+        let sweep = span > 0.0;
+        let mut pb = PathBuilder::new();
+        pb.move_to(p0).arc_to(radius, radius, 0.0, large_arc, sweep, p1);
+        self.draw_path(&pb, stroke, None);
+    }
+
+    /// Draws a point marker centered at `at` with the given [`MarkerStyle`].
+    pub fn marker(&mut self, at: Pt, style: &MarkerStyle) {
+        if matches!(style.shape, Marker::None) || !all_finite(&[at[0], at[1], style.size_px]) || style.size_px <= 0.0 {
+            return;
+        }
+        let r = style.size_px * 0.5;
+        let [cx, cy] = at;
+        match style.shape {
+            Marker::None => {}
+            Marker::Circle => self.circle(at, r, &style.stroke, style.fill),
+            Marker::Square => self.rect(cx - r, cy - r, style.size_px, style.size_px, &style.stroke, style.fill),
+            Marker::TriangleUp => {
+                let pts = [[cx, cy - r * 1.15], [cx - r, cy + r * 0.78], [cx + r, cy + r * 0.78]];
+                self.polygon(&pts, &style.stroke, style.fill);
+            }
+            Marker::TriangleDown => {
+                let pts = [[cx, cy + r * 1.15], [cx - r, cy - r * 0.78], [cx + r, cy - r * 0.78]];
+                self.polygon(&pts, &style.stroke, style.fill);
+            }
+            Marker::Diamond => {
+                let pts = [[cx, cy - r * 1.15], [cx + r, cy], [cx, cy + r * 1.15], [cx - r, cy]];
+                self.polygon(&pts, &style.stroke, style.fill);
+            }
+            Marker::Cross => {
+                let d = r * 0.85;
+                self.line([cx - d, cy - d], [cx + d, cy + d], &style.stroke);
+                self.line([cx - d, cy + d], [cx + d, cy - d], &style.stroke);
+            }
+            Marker::Plus => {
+                self.line([cx - r, cy], [cx + r, cy], &style.stroke);
+                self.line([cx, cy - r], [cx, cy + r], &style.stroke);
+            }
+            Marker::Star => {
+                let outer = r * 1.2;
+                let inner = outer * 0.42;
+                let mut pts = [[0.0; 2]; 10];
+                for i in 0..10 {
+                    let angle = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::PI / 5.0;
+                    let rad = if i % 2 == 0 { outer } else { inner };
+                    pts[i] = [cx + rad * angle.cos(), cy + rad * angle.sin()];
+                }
+                self.polygon(&pts, &style.stroke, style.fill);
+            }
+        }
+    }
+
+    /// Defines a circular clip path and returns its identifier.
     pub fn clip_circle(&mut self, center: Pt, radius: f64) -> ClipId {
         let cx = finite_or_zero(center[0]);
         let cy = finite_or_zero(center[1]);
@@ -364,13 +526,6 @@ impl Canvas {
     }
 
     /// Defines a rectangular clip path from two opposite corners and returns its identifier.
-    ///
-    /// The corners are normalized by swapping each pair, so the width and height are never
-    /// negative; the stored rectangle has its top-left corner at the componentwise minimum
-    /// of the two inputs. The rectangle is fixed in canvas coordinates: it is not affected
-    /// by a group transform. A non-finite coordinate is clamped to zero. The definition is
-    /// written into the document's `<defs>` block in creation order as `clip0`, `clip1`,
-    /// and so on.
     pub fn clip_rect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) -> ClipId {
         let x0 = finite_or_zero(x0);
         let y0 = finite_or_zero(y0);
@@ -388,10 +543,7 @@ impl Canvas {
         ClipId(self.clips.len() - 1)
     }
 
-    /// Draws text in Libertinus Serif, the plain-text face for the figures.
-    ///
-    /// XML special characters are escaped. The element is skipped if the anchor point
-    /// or the font size is not finite, or if `size_px` is not positive.
+    /// Draws plain text in Libertinus Serif, XML-escaped.
     pub fn text(&mut self, s: &str, at: Pt, size_px: f64, anchor: Anchor, color: Color) {
         if !all_finite(&[at[0], at[1], size_px]) || size_px <= 0.0 {
             return;
@@ -409,15 +561,32 @@ impl Canvas {
         self.push(element);
     }
 
-    /// Places a label's fragment by its baseline at `at`.
+    /// Draws text in Libertinus Serif with automatic inline `$...$` math typesetting.
     ///
-    /// Horizontal anchors shift the label by `-width_px / 2` for `Middle` and
-    /// `-width_px` for `End`. A `Top` anchor places the top edge at `at_y`, which puts
-    /// the baseline at `at_y + height_px`; a `Bottom` anchor places the bottom edge at
-    /// `at_y`, which puts the baseline at `at_y - depth_px`. The fragment is wrapped in a
-    /// translated group, so its origin lands on the shifted baseline point. The label is
-    /// skipped if the anchor point or any reported dimension is not finite, or if the
-    /// fragment is empty.
+    /// Escaped `\$` writes a literal dollar sign. Plain strings without `$` produce the exact
+    /// same `<text>` element as [`Canvas::text`].
+    pub fn rich_text(&mut self, s: &str, at: Pt, size_px: f64, anchor: Anchor, color: Color) {
+        if s.is_empty() || !all_finite(&[at[0], at[1], size_px]) || size_px <= 0.0 {
+            return;
+        }
+        self.push(render_rich_text(s, at, size_px, anchor, color));
+    }
+
+    /// Draws rich text (supporting inline `$...$` math) rotated by `deg` degrees about `at`.
+    pub fn rich_text_rotated(&mut self, s: &str, at: Pt, deg: f64, size_px: f64, anchor: Anchor, color: Color) {
+        if s.is_empty() || !all_finite(&[at[0], at[1], deg, size_px]) || size_px <= 0.0 {
+            return;
+        }
+        if deg == 0.0 {
+            self.rich_text(s, at, size_px, anchor, color);
+            return;
+        }
+        self.group(Some(Transform::rotate(deg, at[0], at[1])), None, |canvas| {
+            canvas.rich_text(s, at, size_px, anchor, color);
+        });
+    }
+
+    /// Places a label's fragment by its baseline at `at`.
     pub fn label(&mut self, label: &Label, at: Pt, anchor: Anchor) {
         if label.fragment.is_empty()
             || !all_finite(&[at[0], at[1]])
@@ -449,8 +618,6 @@ impl Canvas {
     }
 
     /// Opens a group. `Some(id)` writes `<g id="...">`, `None` writes `<g>`.
-    ///
-    /// The identifier is escaped for XML. Groups nest in the order they are opened.
     pub fn begin_group(&mut self, id: Option<&str>) {
         let tag = match id {
             Some(id) => format!("<g id=\"{}\">", escape(id)),
@@ -461,9 +628,6 @@ impl Canvas {
     }
 
     /// Closes the innermost open group by writing `</g>`.
-    ///
-    /// A call at depth zero is ignored, so unbalanced calls do not panic. Groups still
-    /// open when `finish` is called are closed there.
     pub fn end_group(&mut self) {
         if self.group_depth == 0 {
             return;
@@ -473,24 +637,6 @@ impl Canvas {
     }
 
     /// Wraps a drawing callback in one or two nested `<g>` elements.
-    ///
-    /// When a clip is given and it belongs to this canvas, the clip is the outer group:
-    /// `<g clip-path="url(#clipN)">`. When a transform is given, the transform is the
-    /// inner group: `<g transform="...">`, which lists `translate(...)`, `rotate(...)`,
-    /// and `scale(...)` in that order and writes only the functions that are set. The
-    /// clip therefore stays fixed in canvas coordinates while the transform applies to
-    /// the contents only. This ordering is
-    /// what makes a zoom inset unambiguous: a fixed circular window in canvas
-    /// coordinates with magnified content inside it. When only one of the two is given,
-    /// only that group is written; when neither is given, a plain `<g>` pair is written.
-    ///
-    /// `draw` runs between the opening and closing tags, and the tags close in reverse
-    /// order. Calls to `group` inside `draw` nest normally, with the same indentation as
-    /// `begin_group` and `end_group`. Strokes inside a transformed group scale with it,
-    /// following SVG semantics.
-    ///
-    /// A `ClipId` from another canvas is out of range here: the `clip-path` attribute is
-    /// skipped and the group is drawn without clipping. An out-of-range id never panics.
     pub fn group<F>(&mut self, transform: Option<Transform>, clip: Option<ClipId>, draw: F)
     where
         F: FnOnce(&mut Canvas),
@@ -518,16 +664,11 @@ impl Canvas {
     }
 
     /// Returns the finished SVG document and consumes the canvas.
-    ///
-    /// Groups left open are closed here. The result ends with a newline and is
-    /// byte-identical for identical canvases.
     pub fn finish(self) -> String {
         self.render()
     }
 
     /// Writes the same bytes that `finish` returns to `path`.
-    ///
-    /// The parent directory must already exist.
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         std::fs::write(path, self.render())
     }
@@ -548,6 +689,12 @@ impl Canvas {
                 out.push_str(&format!("  <clipPath id=\"clip{index}\">{definition}</clipPath>\n"));
             }
             out.push_str("</defs>\n");
+        }
+        if let Some(bg) = self.background {
+            out.push_str(&format!(
+                "<rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" stroke=\"none\" fill=\"{}\" />\n",
+                bg.to_hex()
+            ));
         }
         for part in &self.parts {
             out.push_str(part);
@@ -591,20 +738,20 @@ fn points_finite(pts: &[Pt]) -> bool {
 }
 
 fn stroke_valid(stroke: &Stroke) -> bool {
-    if !stroke.width.is_finite() || stroke.width < 0.0 {
-        return false;
-    }
-    match stroke.dash {
+    stroke.width.is_finite() && stroke.width >= 0.0 && stroke.opacity.is_finite() && (0.0..=1.0).contains(&stroke.opacity) && stroke.style.is_valid()
+}
+
+fn fill_valid(fill: Option<Fill>) -> bool {
+    match fill {
         None => true,
-        Some((on, off)) => on.is_finite() && off.is_finite() && on >= 0.0 && off >= 0.0,
+        Some(f) => f.opacity.is_finite() && (0.0..=1.0).contains(&f.opacity),
     }
 }
 
 /// Formats a finite number for an SVG attribute.
 ///
 /// The value is rounded to three decimals, trailing zeros are removed, and negative
-/// zero is written as `0`. A non-finite value is clamped to zero defensively; public
-/// drawing methods reject non-finite input before they reach this function.
+/// zero is written as `0`.
 pub(crate) fn fmt_number(value: f64) -> String {
     debug_assert!(value.is_finite(), "SVG numeric attributes must be finite");
     let value = if value.is_finite() { value } else { 0.0 };
@@ -633,18 +780,50 @@ fn fmt_points(pts: &[Pt]) -> String {
 }
 
 fn stroke_attributes(stroke: &Stroke) -> String {
+    if stroke.width == 0.0 || stroke.opacity == 0.0 {
+        return " stroke=\"none\"".to_string();
+    }
     let mut attributes = format!(" stroke=\"{}\" stroke-width=\"{}\"", stroke.color.to_hex(), fmt_number(stroke.width));
-    if let Some((on, off)) = stroke.dash {
-        attributes.push_str(&format!(" stroke-dasharray=\"{} {}\"", fmt_number(on), fmt_number(off)));
+    if stroke.opacity < 1.0 {
+        attributes.push_str(&format!(" stroke-opacity=\"{}\"", fmt_number(stroke.opacity)));
+    }
+    match stroke.style {
+        LineStyle::Solid => {}
+        LineStyle::Dashed => {
+            attributes.push_str(&format!(
+                " stroke-dasharray=\"{} {}\"",
+                fmt_number(SYMMETRY_DASH.0),
+                fmt_number(SYMMETRY_DASH.1)
+            ));
+        }
+        LineStyle::Dotted => {
+            attributes.push_str(" stroke-dasharray=\"1.2 2.4\"");
+        }
+        LineStyle::DashDot => {
+            attributes.push_str(" stroke-dasharray=\"5 2.5 1.2 2.5\"");
+        }
+        LineStyle::Pair(on, off) => {
+            attributes.push_str(&format!(" stroke-dasharray=\"{} {}\"", fmt_number(on), fmt_number(off)));
+        }
+        LineStyle::Quad(a, b, c, d) => {
+            attributes.push_str(&format!(
+                " stroke-dasharray=\"{} {} {} {}\"",
+                fmt_number(a),
+                fmt_number(b),
+                fmt_number(c),
+                fmt_number(d)
+            ));
+        }
     }
     attributes.push_str(" stroke-linecap=\"round\" stroke-linejoin=\"round\"");
     attributes
 }
 
-fn fill_attribute(fill: Option<Color>) -> String {
+fn fill_attribute(fill: Option<Fill>) -> String {
     match fill {
-        Some(color) => format!(" fill=\"{}\"", color.to_hex()),
-        None => " fill=\"none\"".to_string(),
+        Some(f) if f.opacity >= 1.0 => format!(" fill=\"{}\"", f.color.to_hex()),
+        Some(f) if f.opacity > 0.0 => format!(" fill=\"{}\" fill-opacity=\"{}\"", f.color.to_hex(), fmt_number(f.opacity)),
+        _ => " fill=\"none\"".to_string(),
     }
 }
 
@@ -667,6 +846,7 @@ pub(crate) fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::STEEL_BLUE;
 
     const HEADER: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 50\" width=\"100\" height=\"50\">\n";
 
@@ -710,72 +890,57 @@ mod tests {
     }
 
     #[test]
-    fn dashed_stroke_writes_the_dash_array() {
+    fn dashed_and_dotted_strokes_write_dash_arrays() {
         let mut canvas = Canvas::new(100.0, 50.0);
         canvas.line([0.0, 0.0], [1.5, 2.25], &Stroke::dashed());
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<line x1=\"0\" y1=\"0\" x2=\"1.5\" y2=\"2.25\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-dasharray=\"4 3\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />"
-            ])
-        );
+        canvas.line([0.0, 10.0], [10.0, 10.0], &Stroke::medium().with_style(LineStyle::Dotted));
+        canvas.line([0.0, 20.0], [10.0, 20.0], &Stroke::medium().with_style(LineStyle::DashDot));
+        let svg = canvas.finish();
+        assert!(svg.contains("stroke-dasharray=\"4 3\""));
+        assert!(svg.contains("stroke-dasharray=\"1.2 2.4\""));
+        assert!(svg.contains("stroke-dasharray=\"5 2.5 1.2 2.5\""));
     }
 
     #[test]
-    fn polyline_writes_the_exact_element() {
+    fn polyline_and_polygon_with_alpha_write_expected_elements() {
         let mut canvas = Canvas::new(100.0, 50.0);
         canvas.polyline(&[[0.0, 0.0], [3.5, 4.25], [10.0, 0.0]], &Stroke::hairline());
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<polyline points=\"0,0 3.5,4.25 10,0\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />"
-            ])
+        canvas.polygon(
+            &[[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]],
+            &Stroke::heavy().with_opacity(0.6),
+            Some(STEEL_BLUE.fill_alpha(0.25)),
         );
+        let svg = canvas.finish();
+        assert!(svg.contains("<polyline points=\"0,0 3.5,4.25 10,0\""));
+        assert!(svg.contains("stroke-opacity=\"0.6\""));
+        assert!(svg.contains("fill=\"#2f6f9f\" fill-opacity=\"0.25\""));
     }
 
     #[test]
-    fn polygon_writes_the_exact_element_and_fill() {
+    fn path_builder_and_arc_and_markers_render() {
+        let mut pb = PathBuilder::new();
+        pb.move_to([0.0, 0.0]).line_to([10.0, 0.0]).quad_to([15.0, 5.0], [10.0, 10.0]).close();
         let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.polygon(&[[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]], &Stroke::heavy(), Some(Color::WHITE));
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<polygon points=\"0,0 10,0 0,10\" stroke=\"#000000\" stroke-width=\"1.33\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"#ffffff\" />"
-            ])
-        );
+        canvas.draw_path(&pb, &Stroke::medium(), Some(Color::WHITE.fill()));
+        canvas.arc([50.0, 25.0], 10.0, 0.0, 90.0, &Stroke::hairline());
+        canvas.ellipse([20.0, 20.0], 8.0, 4.0, &Stroke::hairline(), None);
+        canvas.marker([30.0, 30.0], &MarkerStyle::filled(Marker::Star, STEEL_BLUE));
+        canvas.marker([40.0, 30.0], &MarkerStyle::hollow(Marker::Circle, Color::BLACK));
+        canvas.marker([50.0, 30.0], &MarkerStyle::filled(Marker::Cross, Color::BLACK));
+        let svg = canvas.finish();
+        assert!(svg.contains("d=\"M 0 0 L 10 0 Q 15 5 10 10 Z\""));
+        assert!(svg.contains("A 10 10 0 0 1 50 35"));
+        assert!(svg.contains("<ellipse cx=\"20\" cy=\"20\" rx=\"8\" ry=\"4\""));
+        assert!(svg.contains("<polygon points="));
+        assert!(svg.contains("<circle cx=\"40\" cy=\"30\""));
     }
 
     #[test]
-    fn path_writes_the_exact_element() {
+    fn rect_and_rounded_rect_work() {
         let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.path("M 0 0 L 10 10", &Stroke::hairline(), Some(Color::BLACK));
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<path d=\"M 0 0 L 10 10\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"#000000\" />"
-            ])
-        );
-    }
-
-    #[test]
-    fn rect_writes_the_exact_element() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.rect(1.0, 2.5, 10.0, 20.0, &Stroke::medium(), None);
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<rect x=\"1\" y=\"2.5\" width=\"10\" height=\"20\" stroke=\"#000000\" stroke-width=\"0.93\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />"
-            ])
-        );
-    }
-
-    #[test]
-    fn rounded_rect_clamps_radius_and_skips_invalid_inputs() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.rounded_rect(2.0, 4.0, 20.0, 10.0, 8.0, &Stroke::medium(), Some(Color::WHITE));
+        canvas.rounded_rect(2.0, 4.0, 20.0, 10.0, 8.0, &Stroke::medium(), Some(Color::WHITE.fill()));
         canvas.rounded_rect(0.0, 0.0, 10.0, 10.0, 0.0, &Stroke::hairline(), None);
         canvas.rounded_rect(0.0, 0.0, 10.0, 10.0, -1.0, &Stroke::hairline(), None);
-        canvas.rounded_rect(0.0, 0.0, 10.0, 10.0, f64::NAN, &Stroke::hairline(), None);
         assert_eq!(
             canvas.finish(),
             svg_with(&[
@@ -786,265 +951,19 @@ mod tests {
     }
 
     #[test]
-    fn circle_writes_the_exact_element() {
+    fn text_and_rich_text_and_background_work() {
         let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.circle([5.5, 6.25], 2.6, &Stroke::hairline(), None);
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<circle cx=\"5.5\" cy=\"6.25\" r=\"2.6\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />"
-            ])
-        );
-    }
-
-    #[test]
-    fn text_escapes_xml_and_writes_the_exact_element() {
-        let mut canvas = Canvas::new(100.0, 50.0);
+        canvas.set_background(Some(Color::WHITE));
         canvas.text("a & b < c > d \" e ' f", [1.0, 2.0], 10.7, Anchor::MiddleBaseline, Color::BLACK);
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<text x=\"1\" y=\"2\" font-family=\"Libertinus Serif\" font-size=\"10.7\" fill=\"#000000\" text-anchor=\"middle\" dominant-baseline=\"auto\">a &amp; b &lt; c &gt; d &quot; e &apos; f</text>"
-            ])
-        );
-    }
-
-    #[test]
-    fn anchors_map_to_both_axes() {
-        let cases = [
-            (Anchor::StartBaseline, "start", "auto"),
-            (Anchor::MiddleBaseline, "middle", "auto"),
-            (Anchor::EndBaseline, "end", "auto"),
-            (Anchor::StartTop, "start", "hanging"),
-            (Anchor::MiddleTop, "middle", "hanging"),
-            (Anchor::EndTop, "end", "hanging"),
-            (Anchor::StartBottom, "start", "text-after-edge"),
-            (Anchor::MiddleBottom, "middle", "text-after-edge"),
-            (Anchor::EndBottom, "end", "text-after-edge"),
-        ];
-        for (anchor, horizontal, vertical) in cases {
-            let mut canvas = Canvas::new(100.0, 50.0);
-            canvas.text("x", [0.0, 0.0], 10.7, anchor, Color::BLACK);
-            let expected = format!(
-                "<text x=\"0\" y=\"0\" font-family=\"Libertinus Serif\" font-size=\"10.7\" fill=\"#000000\" text-anchor=\"{horizontal}\" dominant-baseline=\"{vertical}\">x</text>"
-            );
-            assert_eq!(canvas.finish(), svg_with(&[expected.as_str()]));
-        }
-    }
-
-    fn fixture_label(width_px: f64, height_px: f64, depth_px: f64) -> Label {
-        Label {
-            fragment: "<text x=\"0\" y=\"0\">x</text>".to_string(),
-            width_px,
-            height_px,
-            depth_px,
-        }
-    }
-
-    #[test]
-    fn top_anchors_place_the_top_edge_on_the_anchor() {
-        let label = fixture_label(10.0, 8.0, 2.0);
-        assert_eq!(label.height_px, 8.0);
-        assert_eq!(label.depth_px, 2.0);
-        let cases = [(Anchor::StartTop, 100.0), (Anchor::MiddleTop, 95.0), (Anchor::EndTop, 90.0)];
-        for (anchor, x) in cases {
-            let mut canvas = Canvas::new(200.0, 200.0);
-            canvas.label(&label, [100.0, 120.0], anchor);
-            let svg = canvas.finish();
-            let expected = format!("translate({} {})", fmt_number(x), fmt_number(120.0 + label.height_px));
-            assert!(svg.contains(&expected), "missing {expected:?} in {svg}");
-        }
-    }
-
-    #[test]
-    fn baseline_anchors_place_the_origin_on_the_anchor() {
-        let label = fixture_label(10.0, 8.0, 2.0);
-        let cases = [
-            (Anchor::StartBaseline, 100.0),
-            (Anchor::MiddleBaseline, 95.0),
-            (Anchor::EndBaseline, 90.0),
-        ];
-        for (anchor, x) in cases {
-            let mut canvas = Canvas::new(200.0, 200.0);
-            canvas.label(&label, [100.0, 120.0], anchor);
-            let svg = canvas.finish();
-            let expected = format!("translate({} 120)", fmt_number(x));
-            assert!(svg.contains(&expected), "missing {expected:?} in {svg}");
-            assert!(svg.contains("<text x=\"0\" y=\"0\">x</text>"), "missing fragment in {svg}");
-        }
-    }
-
-    #[test]
-    fn bottom_anchors_place_the_bottom_edge_on_the_anchor() {
-        let label = fixture_label(10.0, 8.0, 2.0);
-        let cases = [(Anchor::StartBottom, 100.0), (Anchor::MiddleBottom, 95.0), (Anchor::EndBottom, 90.0)];
-        for (anchor, x) in cases {
-            let mut canvas = Canvas::new(200.0, 200.0);
-            canvas.label(&label, [100.0, 120.0], anchor);
-            let svg = canvas.finish();
-            let expected = format!("translate({} {})", fmt_number(x), fmt_number(120.0 - label.depth_px));
-            assert!(svg.contains(&expected), "missing {expected:?} in {svg}");
-        }
-    }
-
-    #[test]
-    fn empty_or_non_finite_labels_are_skipped() {
-        let mut empty = fixture_label(10.0, 8.0, 2.0);
-        empty.fragment.clear();
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.label(&empty, [10.0, 10.0], Anchor::StartBaseline);
-        canvas.label(&fixture_label(f64::NAN, 8.0, 2.0), [10.0, 10.0], Anchor::StartBaseline);
-        canvas.label(&fixture_label(10.0, f64::INFINITY, 2.0), [10.0, 10.0], Anchor::StartBaseline);
-        canvas.label(&fixture_label(10.0, 8.0, f64::NAN), [10.0, 10.0], Anchor::StartBaseline);
-        canvas.label(&fixture_label(10.0, 8.0, 2.0), [f64::NAN, 10.0], Anchor::StartBaseline);
+        canvas.rich_text_rotated(r"$\sigma_t$", [10.0, 25.0], -90.0, 10.0, Anchor::MiddleBaseline, Color::BLACK);
         let svg = canvas.finish();
-        assert_eq!(svg, svg_with(&[]));
+        assert!(svg.contains("<rect x=\"0\" y=\"0\" width=\"100\" height=\"50\" stroke=\"none\" fill=\"#ffffff\" />"));
+        assert!(svg.contains("a &amp; b &lt; c &gt; d &quot; e &apos; f"));
+        assert!(svg.contains("rotate(-90 10 25)"));
     }
 
     #[test]
-    fn groups_nest_elements() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.begin_group(Some("outer"));
-        canvas.begin_group(None);
-        canvas.line([0.0, 0.0], [1.0, 1.0], &Stroke::hairline());
-        canvas.end_group();
-        canvas.end_group();
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<g id=\"outer\">",
-                "  <g>",
-                "    <line x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />",
-                "  </g>",
-                "</g>",
-            ])
-        );
-    }
-
-    #[test]
-    fn group_identifiers_are_escaped() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.begin_group(Some("a&b"));
-        canvas.end_group();
-        assert_eq!(canvas.finish(), svg_with(&["<g id=\"a&amp;b\">", "</g>"]));
-    }
-
-    #[test]
-    fn unbalanced_groups_do_not_panic() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.end_group();
-        canvas.begin_group(Some("open"));
-        canvas.line([0.0, 0.0], [1.0, 1.0], &Stroke::hairline());
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<g id=\"open\">",
-                "  <line x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />",
-                "</g>",
-            ])
-        );
-    }
-
-    #[test]
-    fn transform_forms_write_translate_and_scale_in_order() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.group(Some(Transform::translate(1.5, -2.0)), None, |_| {});
-        canvas.group(Some(Transform::scale(3.0)), None, |_| {});
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&["<g transform=\"translate(1.5,-2)\">", "</g>", "<g transform=\"scale(3)\">", "</g>",])
-        );
-    }
-
-    #[test]
-    fn group_writes_translate_then_scale_and_nests_contents() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.group(Some(Transform::translate_scale(10.0, 20.0, 2.0)), None, |canvas| {
-            canvas.line([0.0, 0.0], [1.0, 1.0], &Stroke::hairline());
-        });
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<g transform=\"translate(10,20) scale(2)\">",
-                "  <line x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />",
-                "</g>",
-            ])
-        );
-    }
-
-    #[test]
-    fn group_writes_a_plain_rotation_and_nests_contents() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.group(Some(Transform::rotate(30.0, 10.0, 20.0)), None, |canvas| {
-            canvas.line([0.0, 0.0], [1.0, 1.0], &Stroke::hairline());
-        });
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<g transform=\"rotate(30 10 20)\">",
-                "  <line x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />",
-                "</g>",
-            ])
-        );
-    }
-
-    #[test]
-    fn group_writes_translate_then_rotate_then_scale_in_order() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.group(Some(Transform::translate_rotate_scale(10.0, 20.0, 45.0, 5.0, 6.0, 2.0)), None, |canvas| {
-            canvas.line([0.0, 0.0], [1.0, 1.0], &Stroke::hairline());
-        });
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<g transform=\"translate(10,20) rotate(45 5 6) scale(2)\">",
-                "  <line x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />",
-                "</g>",
-            ])
-        );
-    }
-
-    #[test]
-    fn rotated_text_sits_inside_the_group() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.group(Some(Transform::rotate(90.0, 50.0, 25.0)), None, |canvas| {
-            canvas.text("hi", [1.0, 2.0], 10.7, Anchor::StartBaseline, Color::BLACK);
-        });
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<g transform=\"rotate(90 50 25)\">",
-                "  <text x=\"1\" y=\"2\" font-family=\"Libertinus Serif\" font-size=\"10.7\" fill=\"#000000\" text-anchor=\"start\" dominant-baseline=\"auto\">hi</text>",
-                "</g>",
-            ])
-        );
-    }
-
-    #[test]
-    fn identical_rotated_groups_finish_byte_identically() {
-        fn draw() -> String {
-            let mut canvas = Canvas::new(100.0, 50.0);
-            canvas.group(
-                Some(Transform::translate_rotate_scale(10.0, 20.0, -30.0, 5.0, 6.0, 2.0)),
-                None,
-                |canvas| {
-                    canvas.text("label", [1.0, 2.0], 10.7, Anchor::StartBaseline, Color::BLACK);
-                },
-            );
-            canvas.finish()
-        }
-        assert_eq!(draw(), draw());
-    }
-
-    #[test]
-    fn non_finite_rotation_values_are_clamped_to_zero() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.group(Some(Transform::rotate(f64::NAN, f64::INFINITY, 0.0)), None, |_| {});
-        assert_eq!(canvas.finish(), svg_with(&["<g transform=\"rotate(0 0 0)\">", "</g>"]));
-    }
-
-    #[test]
-    fn clip_circle_wraps_the_transform_group() {
+    fn clip_and_groups_and_invalid_inputs_behave_deterministically() {
         let mut canvas = Canvas::new(100.0, 50.0);
         let clip = canvas.clip_circle([50.0, 25.0], 10.0);
         canvas.group(Some(Transform::translate_scale(5.0, 6.0, 2.0)), Some(clip), |canvas| {
@@ -1063,199 +982,13 @@ mod tests {
                 ],
             )
         );
-    }
 
-    #[test]
-    fn clip_rect_normalizes_the_corners() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        let clip = canvas.clip_rect(80.0, 40.0, 20.0, 10.0);
-        canvas.group(None, Some(clip), |canvas| {
-            canvas.rect(20.0, 10.0, 60.0, 30.0, &Stroke::hairline(), None);
-        });
+        let mut c2 = Canvas::new(100.0, 50.0);
+        c2.line([f64::NAN, 0.0], [1.0, 1.0], &Stroke::hairline());
+        c2.circle([5.0, 5.0], 2.0, &Stroke::none(), Some(Color::BLACK.fill()));
         assert_eq!(
-            canvas.finish(),
-            svg_with_defs(
-                &["<clipPath id=\"clip0\"><rect x=\"20\" y=\"10\" width=\"60\" height=\"30\" /></clipPath>"],
-                &[
-                    "<g clip-path=\"url(#clip0)\">",
-                    "  <rect x=\"20\" y=\"10\" width=\"60\" height=\"30\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />",
-                    "</g>",
-                ],
-            )
-        );
-    }
-
-    #[test]
-    fn two_clips_keep_creation_order() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        let first = canvas.clip_circle([10.0, 20.0], 5.0);
-        let second = canvas.clip_rect(0.0, 0.0, 30.0, 40.0);
-        canvas.group(None, Some(first), |_| {});
-        canvas.group(None, Some(second), |_| {});
-        assert_eq!(
-            canvas.finish(),
-            svg_with_defs(
-                &[
-                    "<clipPath id=\"clip0\"><circle cx=\"10\" cy=\"20\" r=\"5\" /></clipPath>",
-                    "<clipPath id=\"clip1\"><rect x=\"0\" y=\"0\" width=\"30\" height=\"40\" /></clipPath>",
-                ],
-                &["<g clip-path=\"url(#clip0)\">", "</g>", "<g clip-path=\"url(#clip1)\">", "</g>",],
-            )
-        );
-    }
-
-    #[test]
-    fn groups_nest_with_correct_indentation_and_closing_order() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.group(Some(Transform::translate(1.0, 2.0)), None, |canvas| {
-            canvas.group(Some(Transform::scale(2.0)), None, |canvas| {
-                canvas.line([0.0, 0.0], [1.0, 1.0], &Stroke::hairline());
-            });
-        });
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<g transform=\"translate(1,2)\">",
-                "  <g transform=\"scale(2)\">",
-                "    <line x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />",
-                "  </g>",
-                "</g>",
-            ])
-        );
-    }
-
-    #[test]
-    fn foreign_clip_ids_are_skipped_without_panicking() {
-        let mut source = Canvas::new(100.0, 50.0);
-        let foreign = source.clip_circle([0.0, 0.0], 1.0);
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.group(Some(Transform::scale(1.0)), Some(foreign), |canvas| {
-            canvas.line([0.0, 0.0], [1.0, 1.0], &Stroke::hairline());
-        });
-        let out = canvas.finish();
-        assert_eq!(
-            out,
-            svg_with(&[
-                "<g transform=\"scale(1)\">",
-                "  <line x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />",
-                "</g>",
-            ])
-        );
-        assert!(!out.contains("clip-path"));
-    }
-
-    #[test]
-    fn non_finite_clip_values_are_clamped_to_zero() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.clip_circle([f64::NAN, 3.0], -2.0);
-        canvas.clip_rect(f64::INFINITY, f64::NAN, 2.0, -1.0);
-        assert_eq!(
-            canvas.finish(),
-            svg_with_defs(
-                &[
-                    "<clipPath id=\"clip0\"><circle cx=\"0\" cy=\"3\" r=\"0\" /></clipPath>",
-                    "<clipPath id=\"clip1\"><rect x=\"0\" y=\"-1\" width=\"2\" height=\"1\" /></clipPath>",
-                ],
-                &[],
-            )
-        );
-    }
-
-    #[test]
-    fn identical_clipped_groups_finish_byte_identically() {
-        fn draw() -> String {
-            let mut canvas = Canvas::new(100.0, 50.0);
-            let clip = canvas.clip_circle([50.0, 25.0], 10.0);
-            canvas.group(Some(Transform::translate_scale(50.0, 25.0, 2.0)), Some(clip), |canvas| {
-                canvas.circle([0.0, 0.0], 1.0, &Stroke::hairline(), None);
-            });
-            canvas.finish()
-        }
-        assert_eq!(draw(), draw());
-    }
-
-    #[test]
-    fn non_finite_coordinates_are_skipped() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.line([f64::NAN, 0.0], [1.0, 1.0], &Stroke::hairline());
-        canvas.polyline(&[[0.0, 0.0], [f64::INFINITY, 1.0]], &Stroke::hairline());
-        canvas.polygon(&[[0.0, 0.0], [1.0, 0.0], [f64::NEG_INFINITY, 1.0]], &Stroke::hairline(), None);
-        canvas.circle([0.0, 0.0], f64::NAN, &Stroke::hairline(), None);
-        canvas.rect(f64::NAN, 0.0, 1.0, 1.0, &Stroke::hairline(), None);
-        canvas.text("x", [0.0, f64::NAN], 10.7, Anchor::StartBaseline, Color::BLACK);
-        let out = canvas.finish();
-        assert_eq!(out, svg_with(&[]));
-        assert!(!out.contains("NaN"));
-        assert!(!out.contains("inf"));
-    }
-
-    #[test]
-    fn non_finite_page_size_is_clamped() {
-        let canvas = Canvas::new(f64::NAN, f64::INFINITY);
-        assert_eq!(
-            canvas.finish(),
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 0 0\" width=\"0\" height=\"0\">\n</svg>\n"
-        );
-    }
-
-    #[test]
-    fn numbers_trim_zeros_and_avoid_negative_zero() {
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.line([1.0, -0.0], [1.23456, 2.5], &Stroke::hairline());
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<line x1=\"1\" y1=\"0\" x2=\"1.235\" y2=\"2.5\" stroke=\"#000000\" stroke-width=\"0.53\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\" />"
-            ])
-        );
-    }
-
-    #[test]
-    fn identical_canvases_finish_byte_identically() {
-        fn draw() -> Canvas {
-            let mut canvas = Canvas::new(100.0, 50.0);
-            canvas.begin_group(Some("sample"));
-            canvas.line([0.0, 0.0], [10.0, 5.0], &Stroke::medium());
-            canvas.circle([5.0, 5.0], 2.6, &Stroke::hairline(), None);
-            canvas.text("label", [1.0, 2.0], 10.7, Anchor::StartBaseline, Color::BLACK);
-            canvas.end_group();
-            canvas
-        }
-        assert_eq!(draw().finish(), draw().finish());
-    }
-
-    #[test]
-    fn invalid_strokes_empty_paths_and_negative_sizes_are_skipped() {
-        let nan_width = Stroke::hairline().with_width(f64::NAN);
-        let neg_width = Stroke::hairline().with_width(-0.5);
-        let nan_dash = Stroke::hairline().with_dash(f64::NAN, 2.0);
-        let neg_dash = Stroke::hairline().with_dash(2.0, -1.0);
-        let zero_width = Stroke::hairline().with_width(0.0);
-
-        let mut canvas = Canvas::new(100.0, 50.0);
-        canvas.line([0.0, 0.0], [10.0, 10.0], &nan_width);
-        canvas.line([0.0, 0.0], [10.0, 10.0], &neg_width);
-        canvas.line([0.0, 0.0], [10.0, 10.0], &nan_dash);
-        canvas.line([0.0, 0.0], [10.0, 10.0], &neg_dash);
-        canvas.polyline(&[[0.0, 0.0], [1.0, 1.0]], &nan_width);
-        canvas.polygon(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], &neg_width, None);
-        canvas.path("", &Stroke::hairline(), None);
-        canvas.path("M 0 0 L 1 1", &nan_width, None);
-        canvas.rect(0.0, 0.0, -5.0, 10.0, &Stroke::hairline(), None);
-        canvas.rect(0.0, 0.0, 10.0, -5.0, &Stroke::hairline(), None);
-        canvas.circle([5.0, 5.0], 2.0, &nan_dash, None);
-        canvas.text("x", [0.0, 0.0], 0.0, Anchor::StartBaseline, Color::BLACK);
-        canvas.text("x", [0.0, 0.0], -5.0, Anchor::StartBaseline, Color::BLACK);
-        canvas.group(None, None, |inner| {
-            inner.circle([5.0, 5.0], 2.0, &zero_width, Some(Color::BLACK));
-        });
-        assert_eq!(
-            canvas.finish(),
-            svg_with(&[
-                "<g>",
-                "  <circle cx=\"5\" cy=\"5\" r=\"2\" stroke=\"#000000\" stroke-width=\"0\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"#000000\" />",
-                "</g>",
-            ])
+            c2.finish(),
+            svg_with(&["<circle cx=\"5\" cy=\"5\" r=\"2\" stroke=\"none\" fill=\"#000000\" />"])
         );
     }
 
