@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-12
+
+### Added
+
+- Pure-Rust orthographic 3D plotting in `figsvg::plot::surface3d`:
+  - `Surface3D` for structured `(x[i][j], y[i][j], z[i][j])` and flat row-major parametric meshes
+    with back-to-front painter sorting, two-sided Lambertian shading, optional wireframe/explicit
+    facet strokes, automatic seam-fill strokes, and opacity control.
+  - `Curve3D` for 3D polylines depth-sorted alongside surface facets.
+  - `Triad3D` for 3D coordinate triad glyphs with arrowed axes, `figsvg::math` labels, and
+    translucent rounded white pill backgrounds.
+  - `Camera3D` right-handed orthographic projection `(elevation_deg, azimuth_deg, zoom)`.
+  - `Axes3D` standalone 3D viewport and `Figure::{axes_3d, axes_3d_span}` for side-by-side 3D
+    panels and mixed 2D/3D multi-panel figures.
+  - Visual reference sheet `examples/surface3d_sheet.rs` (`assets/surface3d-sheet.svg`).
+
 ## [2.1.0] - 2026-12-12
 
 ### Added

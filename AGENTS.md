@@ -52,6 +52,9 @@ Output is deterministic: the same input writes the same bytes.
 - Diagram sheet: `cargo run --example diagram_sheet` rewrites `assets/diagram-sheet.svg`; its md5 must
   stay `f32d7fa19766448f2e4601b57758b2ed` unless the diagram renderer or sheet changes on purpose, in
   which case update both the asset and this line.
+- Surface3D sheet: `cargo run --example surface3d_sheet` rewrites `assets/surface3d-sheet.svg`; its md5
+  must stay `4513f3f3f6b3113f1d993413a3e0f577` unless the 3D surface renderer or sheet changes on
+  purpose, in which case update both the asset and this line.
 - Reference sheets + SVG rasterization: `zscripts/check-sheets.bash` (pass `--require-rsvg` in CI).
 - Spelling: `zscripts/check-american-english.bash .` — American English everywhere (comments, docs,
   strings, Markdown, commit messages); a British form is a defect.

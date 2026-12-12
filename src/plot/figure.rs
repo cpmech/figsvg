@@ -7,6 +7,7 @@ use crate::canvas::{Anchor, Canvas};
 use crate::geom::Rect;
 use crate::plot::axes::{Axes, RenderOptions, TitleAlign};
 use crate::plot::contour::{ColorbarPos, ContourPlot};
+use crate::plot::surface3d::Axes3D;
 use crate::plot::ticks::Scale;
 use crate::style::{Color, PANEL_LETTER_PX};
 
@@ -16,7 +17,14 @@ const MAX_GRID_DIM: usize = 32;
 struct PanelSlot {
     row_range: Range<usize>,
     col_range: Range<usize>,
-    axes: Axes,
+    axes_2d: Option<Axes>,
+    axes_3d: Option<Axes3D>,
+}
+
+impl PanelSlot {
+    fn axes_2d(&self) -> Option<&Axes> {
+        self.axes_2d.as_ref()
+    }
 }
 
 type CanvasOverlay = Box<dyn Fn(&mut Canvas)>;
@@ -109,28 +117,7 @@ impl Figure {
     pub fn axes(&mut self, row: usize, col: usize) -> &mut Axes {
         let row = row.min(MAX_GRID_DIM - 1);
         let col = col.min(MAX_GRID_DIM - 1);
-        if row + 1 > self.rows {
-            self.rows = row + 1;
-        }
-        if col + 1 > self.cols {
-            self.cols = col + 1;
-        }
-        let target_r = row..(row + 1);
-        let target_c = col..(col + 1);
-        if let Some(pos) = self
-            .panels
-            .iter()
-            .position(|slot| slot.row_range == target_r && slot.col_range == target_c)
-        {
-            return &mut self.panels[pos].axes;
-        }
-        self.panels.push(PanelSlot {
-            row_range: target_r,
-            col_range: target_c,
-            axes: Axes::new(),
-        });
-        let last = self.panels.len() - 1;
-        &mut self.panels[last].axes
+        self.axes_span(row..(row + 1), col..(col + 1))
     }
 
     /// Returns a mutable handle to the `index`-th subplot (0-based, row-major) in the current grid.
@@ -141,8 +128,7 @@ impl Figure {
         self.axes(row, col)
     }
 
-    /// Adds a panel spanning `row_range` and `col_range` (0-based half-open ranges, like `GridSpec`).
-    pub fn axes_span(&mut self, row_range: Range<usize>, col_range: Range<usize>) -> &mut Axes {
+    fn ensure_slot(&mut self, row_range: Range<usize>, col_range: Range<usize>) -> usize {
         let r0 = row_range.start.min(MAX_GRID_DIM - 1);
         let r1 = row_range.end.clamp(r0 + 1, MAX_GRID_DIM);
         let c0 = col_range.start.min(MAX_GRID_DIM - 1);
@@ -156,15 +142,38 @@ impl Figure {
         let rr = r0..r1;
         let cr = c0..c1;
         if let Some(pos) = self.panels.iter().position(|s| s.row_range == rr && s.col_range == cr) {
-            return &mut self.panels[pos].axes;
+            return pos;
         }
         self.panels.push(PanelSlot {
             row_range: rr,
             col_range: cr,
-            axes: Axes::new(),
+            axes_2d: None,
+            axes_3d: None,
         });
-        let last = self.panels.len() - 1;
-        &mut self.panels[last].axes
+        self.panels.len() - 1
+    }
+
+    /// Adds a panel spanning `row_range` and `col_range` (0-based half-open ranges, like `GridSpec`).
+    pub fn axes_span(&mut self, row_range: Range<usize>, col_range: Range<usize>) -> &mut Axes {
+        let idx = self.ensure_slot(row_range, col_range);
+        let slot = &mut self.panels[idx];
+        slot.axes_3d = None;
+        slot.axes_2d.get_or_insert_with(Axes::new)
+    }
+
+    /// Returns a mutable handle to the 3D [`Axes3D`] panel at 0-based `(row, col)`, creating it if absent.
+    pub fn axes_3d(&mut self, row: usize, col: usize) -> &mut Axes3D {
+        let row = row.min(MAX_GRID_DIM - 1);
+        let col = col.min(MAX_GRID_DIM - 1);
+        self.axes_3d_span(row..(row + 1), col..(col + 1))
+    }
+
+    /// Adds a 3D [`Axes3D`] panel spanning `row_range` and `col_range` (0-based half-open ranges).
+    pub fn axes_3d_span(&mut self, row_range: Range<usize>, col_range: Range<usize>) -> &mut Axes3D {
+        let idx = self.ensure_slot(row_range, col_range);
+        let slot = &mut self.panels[idx];
+        slot.axes_2d = None;
+        slot.axes_3d.get_or_insert_with(Axes3D::new)
     }
 
     /// Sets a figure-level super-title centered at the top (supports inline `$...$` math).
@@ -299,11 +308,20 @@ impl Figure {
         }
 
         // Reserve figure-level strip when a shared colorbar is requested and a contour is present.
-        let shared_contour = self
-            .shared_colorbar
-            .and_then(|pos| self.panels.iter().find_map(|s| s.axes.primary_colorbar_contour()).map(|c| (pos, c)));
+        let shared_contour = self.shared_colorbar.and_then(|pos| {
+            self.panels
+                .iter()
+                .filter_map(PanelSlot::axes_2d)
+                .find_map(|ax| ax.primary_colorbar_contour())
+                .map(|c| (pos, c))
+        });
         let shared_levels_vec: Option<Vec<f64>> = shared_contour.map(|(_, primary)| {
-            let all: Vec<&ContourPlot> = self.panels.iter().flat_map(|s| s.axes.contour_plots().iter()).collect();
+            let all: Vec<&ContourPlot> = self
+                .panels
+                .iter()
+                .filter_map(PanelSlot::axes_2d)
+                .flat_map(|ax| ax.contour_plots().iter())
+                .collect();
             ContourPlot::unified_levels(primary, &all)
         });
         let shared_levels = shared_levels_vec.as_deref();
@@ -357,9 +375,12 @@ impl Figure {
                 let mut members: Vec<&Axes> = Vec::new();
                 let mut bottom_r1 = 0;
                 for panel in &self.panels {
+                    let Some(ax) = panel.axes_2d() else {
+                        continue;
+                    };
                     let (_r0, r1, c0, c1, _) = panel_rect_for(panel);
                     if c1 == c0 + 1 && c0 == c {
-                        members.push(&panel.axes);
+                        members.push(ax);
                         bottom_r1 = bottom_r1.max(r1);
                     }
                 }
@@ -381,9 +402,12 @@ impl Figure {
                 let mut members: Vec<&Axes> = Vec::new();
                 let mut left_c0 = cols;
                 for panel in &self.panels {
+                    let Some(ax) = panel.axes_2d() else {
+                        continue;
+                    };
                     let (r0, r1, c0, _c1, _) = panel_rect_for(panel);
                     if r1 == r0 + 1 && r0 == r {
-                        members.push(&panel.axes);
+                        members.push(ax);
                         left_c0 = left_c0.min(c0);
                     }
                 }
@@ -404,6 +428,9 @@ impl Figure {
         let mut row_bottom = vec![0.0_f64; rows];
         if self.align_labels {
             for slot in &self.panels {
+                let Some(ax) = slot.axes_2d() else {
+                    continue;
+                };
                 let (r0, r1, c0, c1, rect) = panel_rect_for(slot);
                 let share_x_active = self.share_x && col_xlim[c0].is_some() && c1 == c0 + 1;
                 let share_y_active = self.share_y && row_ylim[r0].is_some() && r1 == r0 + 1;
@@ -416,7 +443,7 @@ impl Figure {
                     shared_contour_levels: shared_levels,
                     ..RenderOptions::default()
                 };
-                let (ml, mb) = slot.axes.compute_natural_margins(rect, opts);
+                let (ml, mb) = ax.compute_natural_margins(rect, opts);
                 col_left[c0] = col_left[c0].max(ml);
                 row_bottom[r1 - 1] = row_bottom[r1 - 1].max(mb);
             }
@@ -424,21 +451,24 @@ impl Figure {
 
         for (index, slot) in self.panels.iter().enumerate() {
             let (r0, r1, c0, c1, panel_rect) = panel_rect_for(slot);
-            let share_x_active = self.share_x && col_xlim[c0].is_some() && c1 == c0 + 1;
-            let share_y_active = self.share_y && row_ylim[r0].is_some() && r1 == r0 + 1;
-            let opts = RenderOptions {
-                min_left_margin: if self.align_labels { col_left[c0] } else { 0.0 },
-                min_bottom_margin: if self.align_labels { row_bottom[r1 - 1] } else { 0.0 },
-                suppress_colorbar: suppress_cb,
-                suppress_x: share_x_active && r1 < col_bottom_row[c0],
-                suppress_y: share_y_active && c0 > row_left_col[r0],
-                shared_xlim: if share_x_active { col_xlim[c0] } else { None },
-                shared_ylim: if share_y_active { row_ylim[r0] } else { None },
-                shared_contour_levels: shared_levels,
-                default_title_align: self.title_align,
-            };
-
-            slot.axes.render_to_with_options(canvas, panel_rect, opts);
+            if let Some(ax) = &slot.axes_2d {
+                let share_x_active = self.share_x && col_xlim[c0].is_some() && c1 == c0 + 1;
+                let share_y_active = self.share_y && row_ylim[r0].is_some() && r1 == r0 + 1;
+                let opts = RenderOptions {
+                    min_left_margin: if self.align_labels { col_left[c0] } else { 0.0 },
+                    min_bottom_margin: if self.align_labels { row_bottom[r1 - 1] } else { 0.0 },
+                    suppress_colorbar: suppress_cb,
+                    suppress_x: share_x_active && r1 < col_bottom_row[c0],
+                    suppress_y: share_y_active && c0 > row_left_col[r0],
+                    shared_xlim: if share_x_active { col_xlim[c0] } else { None },
+                    shared_ylim: if share_y_active { row_ylim[r0] } else { None },
+                    shared_contour_levels: shared_levels,
+                    default_title_align: self.title_align,
+                };
+                ax.render_to_with_options(canvas, panel_rect, opts);
+            } else if let Some(ax3d) = &slot.axes_3d {
+                ax3d.render_to(canvas, panel_rect);
+            }
 
             if self.panel_letters {
                 let letter = panel_letter(index);

@@ -17,6 +17,7 @@ pub mod legend;
 pub mod series;
 pub mod shapes;
 pub mod slope_icon;
+pub mod surface3d;
 pub mod ticks;
 
 pub use axes::{Axes, DataMap, FrameSpines, PlotArrow, PlotText, TitleAlign};
@@ -30,4 +31,5 @@ pub use legend::{BoxAnchor, Legend, LegendEntry, LegendPos, LegendSwatch};
 pub use series::{FillBetween, LinePlot, RayEndpoint, RefLine, Span};
 pub use shapes::{CurveSeg, DataShape};
 pub use slope_icon::SlopeIcon;
+pub use surface3d::{Axes3D, Camera3D, Curve3D, Surface3D, Triad3D};
 pub use ticks::{generate_ticks, Scale, Tick, TickSet, TickSpec};

@@ -71,3 +71,4 @@ check_sheet plot_sheet assets/plot-sheet.svg
 check_sheet bar_hist_sheet assets/bar-hist-sheet.svg
 check_sheet contour_sheet assets/contour-sheet.svg
 check_sheet diagram_sheet assets/diagram-sheet.svg
+check_sheet surface3d_sheet assets/surface3d-sheet.svg
