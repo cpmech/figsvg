@@ -113,25 +113,60 @@ impl SlopeIcon {
             return;
         };
 
-        // Compute the visual pixel slope `m_px = d(py)/d(px)` accurately for both linear and log scales.
-        let next_x = match x_scale {
-            Scale::Log10 => self.x_center * 10.0,
-            Scale::Linear | Scale::Symlog { .. } => self.x_center + 1.0,
+        // Compute the visual pixel slope `m_px = d(py)/d(px)` accurately for linear, log, and symlog scales.
+        let m_px = if matches!(x_scale, Scale::Symlog { .. }) || matches!(y_scale, Scale::Symlog { .. }) {
+            let x_ref = match x_scale {
+                Scale::Symlog { linthresh, .. } => self.x_center.abs().max(linthresh),
+                Scale::Linear => self.x_center.abs().max(1.0),
+                Scale::Log10 => self.x_center.abs(),
+            };
+            let mut dx = x_ref * 1e-4;
+            if let Scale::Symlog { linthresh, .. } = y_scale {
+                if self.slope.abs() > 1e-12 {
+                    let y_ref = self.y_center.abs().max(linthresh);
+                    dx = dx.min((y_ref * 1e-4) / self.slope.abs()).max(x_ref * 1e-9);
+                }
+            }
+            let (x0, x1) = match x_scale {
+                Scale::Log10 => (self.x_center * 10.0_f64.powf(-1e-4), self.x_center * 10.0_f64.powf(1e-4)),
+                Scale::Linear | Scale::Symlog { .. } => (self.x_center - dx, self.x_center + dx),
+            };
+            let (y0, y1) = match y_scale {
+                Scale::Log10 => (
+                    self.y_center * 10.0_f64.powf(-self.slope * 1e-4),
+                    self.y_center * 10.0_f64.powf(self.slope * 1e-4),
+                ),
+                Scale::Linear | Scale::Symlog { .. } => (self.y_center - self.slope * dx, self.y_center + self.slope * dx),
+            };
+            let (Some(p0), Some(p1)) = (map.to_px(x0, y0), map.to_px(x1, y1)) else {
+                return;
+            };
+            let dpx = p1[0] - p0[0];
+            let dpy = p1[1] - p0[1];
+            if dpx.abs() < 1e-12 {
+                return;
+            }
+            dpy / dpx
+        } else {
+            let next_x = match x_scale {
+                Scale::Log10 => self.x_center * 10.0,
+                Scale::Linear | Scale::Symlog { .. } => self.x_center + 1.0,
+            };
+            let next_y = match y_scale {
+                Scale::Log10 => self.y_center * 10.0_f64.powf(self.slope),
+                Scale::Linear | Scale::Symlog { .. } => self.y_center + self.slope,
+            };
+            let p_step = map.to_px(next_x, next_y);
+            let Some(p1) = p_step else {
+                return;
+            };
+            let dpx = p1[0] - pc[0];
+            let dpy = p1[1] - pc[1];
+            if dpx.abs() < 1e-9 {
+                return;
+            }
+            dpy / dpx
         };
-        let next_y = match y_scale {
-            Scale::Log10 => self.y_center * 10.0_f64.powf(self.slope),
-            Scale::Linear | Scale::Symlog { .. } => self.y_center + self.slope,
-        };
-        let p_step = map.to_px(next_x, next_y);
-        let Some(p1) = p_step else {
-            return;
-        };
-        let dpx = p1[0] - pc[0];
-        let dpy = p1[1] - pc[1];
-        if dpx.abs() < 1e-9 {
-            return;
-        }
-        let m_px = dpy / dpx;
 
         let half_w = match self.length_px {
             Some(px) => px * 0.5,
@@ -213,5 +248,71 @@ mod tests {
         assert_eq!(format_slope(1.5), "1.5");
         assert_eq!(format_slope(0.75), "0.75");
         assert_eq!(format_slope(2.001), "2");
+        assert_eq!(format_slope(2e15), "2.00e15");
+
+        let mut ax = crate::Axes::new();
+        ax.xlim(0.0, 10.0).ylim(0.0, 10.0);
+        ax.plot(&[0.0, 10.0], &[0.0, 10.0]);
+        ax.slope_icon(-1.5, 5.0, 5.0)
+            .above(true)
+            .offset_px(8.0)
+            .fill(Color::WHITE)
+            .stroke(Stroke::hairline())
+            .text_h("run")
+            .text_v("rise")
+            .show_text(false);
+        ax.slope_icon(f64::NAN, 5.0, 5.0);
+        let svg = ax.finish(260.0, 180.0);
+        assert_eq!(svg.matches("<polygon ").count(), 1);
+    }
+
+    #[test]
+    fn slope_icon_renders_accurate_local_tangent_on_symlog_axes() {
+        use crate::Axes;
+        let scale = Scale::Symlog {
+            linthresh: 0.2,
+            linscale: 1.15,
+        };
+        for &xc in &[0.0_f64, 0.5, 1e3, 1e6] {
+            let mut ax = Axes::new();
+            ax.x_scale(scale).xlim(-1.0, 1e7).ylim(-10.0, 10.0);
+            ax.plot(&[-1.0, 0.0, 1.0, 1e3, 1e6], &[0.0, 0.0, 1.0, 3.0, 6.0]);
+            // Local slope of y = log10(x) is 1 / (x * ln(10)) for x > linthresh; use small finite slope at 0.
+            let slope = if xc > 0.2 { 1.0 / (xc * std::f64::consts::LN_10) } else { 1.0 };
+            ax.slope_icon(slope, xc, 0.0).length_px(24.0);
+            let svg = ax.finish(360.0, 220.0);
+            assert!(svg.contains("<polygon "), "missing slope triangle at x_center={xc}");
+            // Verify the triangle is non-degenerate (distinct y coordinates on hypotenuse).
+            let poly = svg.split("<polygon points=\"").nth(1).unwrap().split('"').next().unwrap();
+            let pts: Vec<[f64; 2]> = poly
+                .split_whitespace()
+                .map(|pair| {
+                    let mut it = pair.split(',');
+                    [it.next().unwrap().parse::<f64>().unwrap(), it.next().unwrap().parse::<f64>().unwrap()]
+                })
+                .collect();
+            assert_eq!(pts.len(), 3);
+            let rise = (pts[2][1] - pts[0][1]).abs();
+            assert!(rise > 0.5, "slope triangle collapsed at x_center={xc}: pts={pts:?}");
+        }
+
+        // Mixed (Linear, Symlog), (Log10, Symlog), and (Symlog, Log10) combinations.
+        let mut ax_ls = Axes::new();
+        ax_ls.y_scale(scale).xlim(0.0, 10.0).ylim(-10.0, 100.0);
+        ax_ls.plot(&[0.0, 10.0], &[-1.0, 100.0]);
+        ax_ls.slope_icon(2.0, 5.0, 10.0).length_px(20.0);
+        assert!(ax_ls.finish(300.0, 200.0).contains("<polygon "));
+
+        let mut ax_logs = Axes::new();
+        ax_logs.x_scale(Scale::Log10).y_scale(scale).xlim(1.0, 100.0).ylim(-10.0, 100.0);
+        ax_logs.plot(&[1.0, 100.0], &[1.0, 100.0]);
+        ax_logs.slope_icon(1.0, 10.0, 10.0).length_px(20.0);
+        assert!(ax_logs.finish(300.0, 200.0).contains("<polygon "));
+
+        let mut ax_slog = Axes::new();
+        ax_slog.x_scale(scale).y_scale(Scale::Log10).xlim(-1.0, 100.0).ylim(1.0, 100.0);
+        ax_slog.plot(&[0.0, 100.0], &[1.0, 100.0]);
+        ax_slog.slope_icon(1.0, 10.0, 10.0).length_px(20.0);
+        assert!(ax_slog.finish(300.0, 200.0).contains("<polygon "));
     }
 }

@@ -9,7 +9,7 @@ use std::path::Path;
 use figsvg::math;
 use figsvg::{Anchor, Canvas, Color, Stroke, GRAY_LIGHT, STEEL_BLUE};
 
-fn main() -> std::io::Result<()> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut canvas = Canvas::new(620.0, 618.0);
     let ink = Color::BLACK;
 
@@ -45,7 +45,7 @@ fn main() -> std::io::Result<()> {
     for (index, (source, construct, color)) in rows.iter().enumerate() {
         let y = 112.0 + index as f64 * 38.0;
         canvas.text(source, [28.0, y], 9.5, Anchor::StartBaseline, ink);
-        let typeset = math::label_color(source, 17.0, *color).expect("the sheet expressions are valid");
+        let typeset = math::label_color(source, 17.0, *color)?;
         canvas.label(&typeset, [310.0, y], Anchor::StartBaseline);
         canvas.text(construct, [505.0, y], 8.5, Anchor::StartBaseline, ink);
     }

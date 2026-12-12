@@ -67,7 +67,7 @@
 <text x="505" y="530" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">escaping</text>
 <text x="28" y="568" font-family="Libertinus Serif" font-size="9.5" fill="#000000" text-anchor="start" dominant-baseline="auto">\mathcal{CL}</text>
 <g transform="translate(310 568)">
-<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-family="Libertinus Math">𝒞</tspan>ℒ</text>
+<text x="0" y="0" font-family="Libertinus Serif" font-size="17" fill="#000000" text-anchor="start" dominant-baseline="auto"><tspan font-family="Libertinus Math">𝒞ℒ</tspan></text>
 </g>
 <text x="505" y="568" font-family="Libertinus Serif" font-size="8.5" fill="#000000" text-anchor="start" dominant-baseline="auto">calligraphic script</text>
 <text x="28" y="596" font-family="Libertinus Serif" font-size="8" fill="#000000" text-anchor="start" dominant-baseline="auto">A barred run (\sqrt or a \dfrac part) has no spaces; \dfrac must stand alone.</text>

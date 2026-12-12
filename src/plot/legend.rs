@@ -317,7 +317,7 @@ impl Legend {
         let inset = 6.0;
         let candidate = |pos: LegendPos| -> Rect {
             match pos {
-                LegendPos::UpperRight => Rect::new(
+                LegendPos::UpperRight | LegendPos::Best => Rect::new(
                     plot_rect.right() - inset - layout.width,
                     plot_rect.top() + inset,
                     layout.width,
@@ -380,12 +380,6 @@ impl Legend {
                 LegendPos::OutsideTop => Rect::new(plot_rect.center()[0] - layout.width * 0.5, outside_anchor_y, layout.width, layout.height),
                 LegendPos::OutsideBottom => Rect::new(plot_rect.center()[0] - layout.width * 0.5, outside_anchor_y, layout.width, layout.height),
                 LegendPos::OutsideRight => Rect::new(plot_rect.right() + 8.0, plot_rect.top(), layout.width, layout.height),
-                LegendPos::Best => Rect::new(
-                    plot_rect.right() - inset - layout.width,
-                    plot_rect.top() + inset,
-                    layout.width,
-                    layout.height,
-                ),
             }
         };
 

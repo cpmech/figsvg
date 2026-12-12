@@ -1470,17 +1470,17 @@ impl Axes {
             self.draw_grid(canvas, &map, &xticks, &yticks);
         }
 
-        // 3. Clipped data layer (contours, bands, histograms, bars, shapes, reference lines, curves, clipped markers).
+        // 3. Clipped data layer (spans, contours, bands, histograms, bars, shapes, reference lines, curves, clipped markers).
         let clip = canvas.clip_rect(plot_rect.left(), plot_rect.top(), plot_rect.right(), plot_rect.bottom());
         let mut occupied_points: Vec<Pt> = Vec::new();
         canvas.group(None, Some(clip), |c| {
+            self.draw_spans(c, &map);
             for contour in &self.contours {
                 contour.render_field(c, &map, opts.shared_contour_levels);
             }
             if self.show_grid && !self.hide_axes && has_filled_contour {
                 self.draw_grid(c, &map, &xticks, &yticks);
             }
-            self.draw_spans(c, &map);
             self.draw_fills(c, &map);
             self.draw_histograms(c, &map, &mut occupied_points);
             self.draw_bars(c, &map, &mut occupied_points);
@@ -3423,17 +3423,109 @@ mod tests {
         eq2.plot(&[0.0, 1.0], &[1.0, 0.0]).color(Color::new(0x44, 0x55, 0x66)).zorder(0);
         assert_eq!(eq1.finish(240.0, 160.0), eq2.finish(240.0, 160.0));
 
-        // C6: InsetSpec::connector_corners emits connectors for explicit corners.
-        for (c1, c2) in [(Corner::LowerLeft, Corner::LowerRight), (Corner::UpperLeft, Corner::UpperRight)] {
+        // TitleAlign::Left and Right place text x at the exact left/right spine x.
+        for (align, anchor, use_left) in [(TitleAlign::Left, "start", true), (TitleAlign::Right, "end", false)] {
+            let mut tax = Axes::new();
+            tax.title("AlignedSpine").title_align(align).plot(&[0.0, 1.0], &[0.0, 1.0]);
+            let rect = tax.resolve_plot_rect(Rect::new(0.0, 0.0, 320.0, 220.0)).unwrap();
+            let tsvg = tax.finish(320.0, 220.0);
+            let title_tag = tsvg.lines().find(|l| l.contains("AlignedSpine")).unwrap();
+            assert!(title_tag.contains(&format!("text-anchor=\"{anchor}\"")));
+            let x_str = title_tag.split("x=\"").nth(1).unwrap().split('"').next().unwrap();
+            let x_val: f64 = x_str.parse().unwrap();
+            let expected_x = if use_left { rect.left() } else { rect.right() };
+            assert!((x_val - expected_x).abs() < 0.05, "title x={x_val} != spine x={expected_x}");
+        }
+
+        // Spans render beneath filled contours.
+        let mut span_c = Axes::new();
+        span_c.vspan(0.2, 0.8).fill(Color::new(0x12, 0x34, 0x56).fill_alpha(0.3));
+        span_c
+            .contour(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 0.5, 0.5, 1.0])
+            .num_levels(4)
+            .colorbar(false);
+        let sc_svg = span_c.finish(240.0, 160.0);
+        let span_pos = sc_svg.find("#123456").unwrap();
+        let contour_pos = sc_svg.find("<path ").unwrap();
+        assert!(span_pos < contour_pos, "vspan must be drawn beneath filled contours");
+
+        // LinePlot::zorder preserves default palette colors by insertion index when .color() is omitted.
+        let mut pal_ax = Axes::new();
+        pal_ax.plot(&[0.0, 1.0], &[0.0, 1.0]).zorder(5);
+        pal_ax.plot(&[0.0, 1.0], &[1.0, 0.0]).zorder(1);
+        let pal_svg = pal_ax.finish(240.0, 160.0);
+        let c0 = PALETTE[0].to_hex();
+        let c1 = PALETTE[1].to_hex();
+        let pos0 = pal_svg.find(&c0).unwrap();
+        let pos1 = pal_svg.find(&c1).unwrap();
+        assert!(
+            pos1 < pos0,
+            "series 1 (zorder 1, PALETTE[1]) must render before series 0 (zorder 5, PALETTE[0])"
+        );
+
+        // C6: InsetSpec::connector_corners emits exact corner-to-corner endpoints; automatic mode still works.
+        {
             let mut iax = Axes::new();
             iax.xlim(0.0, 10.0).ylim(0.0, 10.0);
             iax.plot(&[0.0, 10.0], &[0.0, 10.0]);
             let inset = iax.inset(0.5, 0.5, 0.4, 0.4);
-            inset.connector_corners(c1, c2);
+            inset.connector_corners(Corner::LowerLeft, Corner::UpperRight);
             inset.axes_mut().xlim(1.0, 3.0).ylim(1.0, 3.0).plot(&[1.0, 3.0], &[1.0, 3.0]);
+            let rect = iax.resolve_plot_rect(Rect::new(0.0, 0.0, 320.0, 220.0)).unwrap();
+            let map = DataMap {
+                plot_rect: rect,
+                xmin: 0.0,
+                xmax: 10.0,
+                ymin: 0.0,
+                ymax: 10.0,
+                x_scale: Scale::Linear,
+                y_scale: Scale::Linear,
+                invert_x: false,
+                invert_y: false,
+            };
+            let z0 = map.to_px(1.0, 1.0).unwrap(); // zoom lower-left
+            let z1 = map.to_px(3.0, 3.0).unwrap(); // zoom upper-right
+            let ins_x = rect.left() + 0.5 * rect.width;
+            let ins_w = 0.4 * rect.width;
+            let ins_h = 0.4 * rect.height;
+            let ins_y = rect.bottom() - (0.5 + 0.4) * rect.height;
+            let inset_rect = Rect::new(ins_x, ins_y, ins_w, ins_h);
+            let target_rect = iax.insets[0].axes_mut().resolve_plot_rect(inset_rect).unwrap();
             let isvg = iax.finish(320.0, 220.0);
-            assert!(isvg.contains("<rect "));
-            assert!(isvg.matches("<line ").count() >= 2);
+            let expect_ll = format!(
+                "x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"",
+                crate::canvas::fmt_number(z0[0]),
+                crate::canvas::fmt_number(z0[1]),
+                crate::canvas::fmt_number(target_rect.left()),
+                crate::canvas::fmt_number(target_rect.bottom()),
+            );
+            let expect_ur = format!(
+                "x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"",
+                crate::canvas::fmt_number(z1[0]),
+                crate::canvas::fmt_number(z1[1]),
+                crate::canvas::fmt_number(target_rect.right()),
+                crate::canvas::fmt_number(target_rect.top()),
+            );
+            assert!(isvg.contains(&expect_ll), "missing lower-left connector {expect_ll}");
+            assert!(isvg.contains(&expect_ur), "missing upper-right connector {expect_ur}");
+
+            // LowerRight and UpperLeft corners also map cleanly.
+            let mut iax2 = Axes::new();
+            iax2.xlim(0.0, 10.0).ylim(0.0, 10.0);
+            iax2.plot(&[0.0, 10.0], &[0.0, 10.0]);
+            let inset2 = iax2.inset(0.5, 0.5, 0.4, 0.4);
+            inset2.connector_corners(Corner::LowerRight, Corner::UpperLeft);
+            inset2.axes_mut().xlim(1.0, 3.0).ylim(1.0, 3.0).plot(&[1.0, 3.0], &[1.0, 3.0]);
+            assert!(iax2.finish(320.0, 220.0).matches("<line ").count() >= 2);
+
+            // Automatic mode (no connector_corners) still renders two connector lines cleanly.
+            let mut auto_ax = Axes::new();
+            auto_ax.xlim(0.0, 10.0).ylim(0.0, 10.0);
+            auto_ax.plot(&[0.0, 10.0], &[0.0, 10.0]);
+            let auto_ins = auto_ax.inset(0.5, 0.5, 0.4, 0.4);
+            auto_ins.axes_mut().xlim(1.0, 3.0).ylim(1.0, 3.0).plot(&[1.0, 3.0], &[1.0, 3.0]);
+            let asvg = auto_ax.finish(320.0, 220.0);
+            assert!(asvg.matches("<line ").count() >= 2);
         }
     }
 }

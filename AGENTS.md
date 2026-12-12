@@ -38,7 +38,7 @@ Output is deterministic: the same input writes the same bytes.
   `0bfca2967f65b8f58481ead742a7c784` unless a style constant changes on purpose, in which case update
   both the asset and this line.
 - Math sheet: `cargo run --example math_sheet` rewrites `assets/math-sheet.svg`; its md5 must stay
-  `cb47f0472b3ba4d8f35d4be65c439c83` unless the math renderer or sheet changes on purpose, in which
+  `e52ac161cc085a84770aec953b46198e` unless the math renderer or sheet changes on purpose, in which
   case update both the asset and this line.
 - Plot sheet: `cargo run --example plot_sheet` rewrites `assets/plot-sheet.svg`; its md5 must stay
   `5fe4491c1a1ca5723480c04c8d23e5e0` unless the plot renderer or sheet changes on purpose, in which
@@ -69,7 +69,7 @@ Output is deterministic: the same input writes the same bytes.
 - Every public item is documented, and the README examples are doctests.
 - Determinism is a feature: no wall clock, no time stamps, no random identifiers, no hash-ordered
   iteration reaching the output, no absolute paths in the SVG, and fixed decimal formatting.
-- Text is plain `<text>` in Libertinus Serif. Write Unicode symbols directly; no TeX tool is invoked.
+- Text is plain `<text>` in Libertinus Serif, with Libertinus Math on calligraphic capitals (`\mathcal`) and Unicode Mathematical Alphanumeric Symbols (`>= U+1D400`). Write Unicode symbols directly; no TeX tool is invoked.
 
 ## Layout
 

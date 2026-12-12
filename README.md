@@ -174,9 +174,10 @@ The grammar is:
   `\mathbb{...}`, `\mathcal{...}`, and `\underline{...}`.
 - Any other character is literal text, XML-escaped.
 
-Plain text and standard math use `Libertinus Serif`; calligraphic capitals (`\mathcal{...}` in the
-Unicode Mathematical Alphanumeric Symbols block `>= U+1D400`) emit `font-family="Libertinus Math"`,
-so both `Libertinus Serif` and `Libertinus Math` should be installed wherever SVGs are rasterized.
+Plain text and standard math use `Libertinus Serif`; calligraphic capitals (`\mathcal{A}`–`\mathcal{Z}`,
+including the eight BMP letterlike script code points) and runs `>= U+1D400` emit
+`font-family="Libertinus Math"`, so both `Libertinus Serif` and `Libertinus Math` should be installed
+wherever SVGs are rasterized.
 The repository bundles the five needed OpenType faces (SIL OFL 1.1) and a relocatable Fontconfig
 file under `assets/fonts/` (excluded from the published crate); set
 `FONTCONFIG_FILE=assets/fonts/fonts.conf` when invoking `rsvg-convert` in environments without

@@ -319,7 +319,8 @@ fn log_ticks(min: f64, max: f64, target: usize) -> TickSet {
     TickSet { major, minor }
 }
 
-/// Generates ticks at `0`, `±linthresh`, and `±10^k` with `10^k > linthresh` inside `[min, max]`.
+/// Generates ticks at `0`, `±linthresh`, and `±10^k` with `10^k > linthresh` inside `[min, max]`,
+/// falling back to log or linear ticks on narrow ranges and striding decades on wide ranges.
 fn symlog_ticks(min: f64, max: f64, linthresh: f64, linscale: f64, target: usize) -> TickSet {
     if !linthresh.is_finite() || linthresh <= 0.0 || !linscale.is_finite() || linscale <= 0.0 {
         return TickSet::default();
@@ -330,45 +331,125 @@ fn symlog_ticks(min: f64, max: f64, linthresh: f64, linscale: f64, target: usize
         v.is_finite() && v >= min - tol && v <= max + tol
     };
 
-    let mut values = Vec::new();
+    let mut neg_decades: Vec<(i32, f64)> = Vec::new();
     if min < -linthresh {
         let e_lo = linthresh.log10().floor() as i32;
         let e_hi = (-min).log10().ceil() as i32;
         for e in (e_lo..=e_hi).rev() {
             let mag = 10.0_f64.powi(e);
             if mag.is_finite() && mag > linthresh * (1.0 + 1e-9) && in_range(-mag) {
-                values.push(-mag);
+                neg_decades.push((e, -mag));
             }
         }
     }
+    let mut core = Vec::new();
     if -linthresh >= min - eps && -linthresh <= max + eps {
-        values.push(-linthresh);
+        core.push(-linthresh);
     }
     if 0.0 >= min - eps && 0.0 <= max + eps {
-        values.push(0.0);
+        core.push(0.0);
     }
     if linthresh >= min - eps && linthresh <= max + eps {
-        values.push(linthresh);
+        core.push(linthresh);
     }
+    let mut pos_decades: Vec<(i32, f64)> = Vec::new();
     if max > linthresh {
         let e_lo = linthresh.log10().floor() as i32;
         let e_hi = max.log10().ceil() as i32;
         for e in e_lo..=e_hi {
             let mag = 10.0_f64.powi(e);
             if mag.is_finite() && mag > linthresh * (1.0 + 1e-9) && in_range(mag) {
-                values.push(mag);
+                pos_decades.push((e, mag));
             }
         }
     }
 
-    if values.len() < 2 && min >= -linthresh - eps && max <= linthresh + eps {
-        return linear_auto_ticks(min, max, target);
+    let total = neg_decades.len() + core.len() + pos_decades.len();
+    if total < 2 {
+        if min >= linthresh * (1.0 - 1e-9) {
+            let ts = log_ticks(min, max, target);
+            if ts.major.len() >= 2 {
+                return ts;
+            }
+            return linear_auto_ticks_at_least_two(min, max, target);
+        }
+        if max <= -linthresh * (1.0 - 1e-9) {
+            let pos = log_ticks(-max, -min, target);
+            if pos.major.len() >= 2 {
+                let major = pos
+                    .major
+                    .into_iter()
+                    .rev()
+                    .map(|t| Tick {
+                        value: -t.value,
+                        label: format!("−{}", t.label),
+                    })
+                    .collect();
+                let minor = pos.minor.into_iter().rev().map(|v| -v).collect();
+                return TickSet { major, minor };
+            }
+            return linear_auto_ticks_at_least_two(min, max, target);
+        }
+        return linear_auto_ticks_at_least_two(min, max, target);
     }
+
+    let thinned = if total > target + 1 && (!neg_decades.is_empty() || !pos_decades.is_empty()) {
+        let kept_core: Vec<f64> = if core.contains(&0.0) { vec![0.0] } else { core.clone() };
+        let n_decades = neg_decades.len() + pos_decades.len();
+        let decade_budget = target.saturating_sub(kept_core.len()).max(2);
+        let stride = if n_decades <= decade_budget {
+            1
+        } else {
+            ((n_decades as f64) / (decade_budget as f64)).ceil().max(2.0) as i32
+        };
+        let anchor = if neg_decades.iter().any(|&(e, _)| e == 0) || pos_decades.iter().any(|&(e, _)| e == 0) {
+            0
+        } else {
+            pos_decades.first().or(neg_decades.last()).map_or(0, |&(e, _)| e)
+        };
+        let mut thinned = Vec::new();
+        for &(e, v) in &neg_decades {
+            if (e - anchor).rem_euclid(stride) == 0 {
+                thinned.push(v);
+            }
+        }
+        thinned.extend_from_slice(&kept_core);
+        for &(e, v) in &pos_decades {
+            if (e - anchor).rem_euclid(stride) == 0 {
+                thinned.push(v);
+            }
+        }
+        if thinned.len() >= 2 {
+            Some(thinned)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let values = thinned.unwrap_or_else(|| {
+        let mut all = Vec::with_capacity(total);
+        all.extend(neg_decades.into_iter().map(|(_, v)| v));
+        all.extend(core);
+        all.extend(pos_decades.into_iter().map(|(_, v)| v));
+        all
+    });
 
     let scientific = should_use_scientific(&values);
     let labels = format_value_labels(&values, scientific);
     let major = values.into_iter().zip(labels).map(|(value, label)| Tick { value, label }).collect();
     TickSet { major, minor: Vec::new() }
+}
+
+/// Calls [`linear_auto_ticks`] and widens the target if needed so valid ranges yield at least two ticks.
+fn linear_auto_ticks_at_least_two(min: f64, max: f64, target: usize) -> TickSet {
+    let ts = linear_auto_ticks(min, max, target);
+    if ts.major.len() >= 2 {
+        ts
+    } else {
+        linear_auto_ticks(min, max, target.max(4))
+    }
 }
 
 /// Generates ticks at multiples of `pi / 2`, formatted with LaTeX fractions.
@@ -1104,11 +1185,47 @@ mod tests {
 
         let neg_ticks = generate_ticks(-100.0, 10.0, scale, &TickSpec::Count(6), 320.0, false);
         let neg_vals: Vec<f64> = neg_ticks.major.iter().map(|t| t.value).collect();
-        assert_eq!(neg_vals, vec![-100.0, -10.0, -1.0, -0.2, 0.0, 0.2, 1.0, 10.0]);
+        assert_eq!(neg_vals, vec![-100.0, -10.0, -1.0, 0.0, 1.0, 10.0]);
 
-        // Limits strictly inside the linear region fall back to linear ticks.
-        let inner = generate_ticks(0.02, 0.18, scale, &TickSpec::Auto, 240.0, false);
-        assert!(inner.major.len() >= 2);
+        // Narrow ranges anywhere (inside linear zone, purely positive, purely negative, or straddling) yield >= 2 ticks.
+        for (lo, hi) in [(0.02, 0.18), (20.0, 50.0), (0.3, 0.5), (-50.0, -20.0), (-0.3, -0.21), (0.1, 0.5)] {
+            let narrow = generate_ticks(lo, hi, scale, &TickSpec::Auto, 240.0, false);
+            assert!(
+                narrow.major.len() >= 2,
+                "symlog range [{lo}, {hi}] must produce at least 2 major ticks, got {:?}",
+                narrow.major
+            );
+            for t in &narrow.major {
+                assert!(t.value >= lo - 1e-6 && t.value <= hi + 1e-6);
+            }
+        }
+        // Negative log fallback mirrors minus signs on labels.
+        let neg_log = generate_ticks(-50.0, -20.0, scale, &TickSpec::Auto, 240.0, false);
+        assert!(neg_log.major.iter().all(|t| t.value < 0.0 && t.label.starts_with('−')));
+
+        // Wide ranges honor Count(n) and Auto width bounds without dumping crowded decades.
+        let wide_count = generate_ticks(-1e9, 1e9, scale, &TickSpec::Count(3), 240.0, false);
+        assert!((2..=5).contains(&wide_count.major.len()), "got {:?}", wide_count.major);
+        let wide_auto = generate_ticks(-1e9, 1e9, scale, &TickSpec::Auto, 240.0, false);
+        assert!((2..=7).contains(&wide_auto.major.len()), "got {:?}", wide_auto.major);
+        let tiny_count = generate_ticks(-1000.0, 1000.0, scale, &TickSpec::Count(2), 240.0, false);
+        assert!((2..=4).contains(&tiny_count.major.len()), "got {:?}", tiny_count.major);
+
+        // Positive-only and negative-only wide ranges with linthresh >= 10 (no e == 0 anchor).
+        let big_thresh = Scale::Symlog {
+            linthresh: 10.0,
+            linscale: 1.0,
+        };
+        let pos_wide = generate_ticks(5.0, 1e9, big_thresh, &TickSpec::Count(3), 240.0, false);
+        assert!((2..=6).contains(&pos_wide.major.len()), "got {:?}", pos_wide.major);
+        let neg_wide = generate_ticks(-1e9, -5.0, big_thresh, &TickSpec::Count(3), 240.0, false);
+        assert!((2..=6).contains(&neg_wide.major.len()), "got {:?}", neg_wide.major);
+
+        // Ultra-narrow positive/negative ranges outside linthresh fall back to linear_auto_ticks.
+        let tiny_pos = generate_ticks(1.01, 1.02, scale, &TickSpec::Count(2), 240.0, false);
+        assert!(tiny_pos.major.len() >= 2);
+        let tiny_neg = generate_ticks(-1.02, -1.01, scale, &TickSpec::Count(2), 240.0, false);
+        assert!(tiny_neg.major.len() >= 2);
 
         // Invalid parameters yield empty ticks.
         assert!(generate_ticks(

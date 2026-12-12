@@ -203,6 +203,11 @@ pub(crate) fn render_rich_text(text: &str, at: Pt, size_px: f64, anchor: Anchor,
                 RichSegment::Plain(s) | RichSegment::Math(s) => s,
             })
             .collect();
+        let body = if plain.chars().any(needs_math_font) {
+            render_plain_with_math_font(&plain)
+        } else {
+            escape(&plain)
+        };
         return format!(
             "<text x=\"{}\" y=\"{}\" font-family=\"Libertinus Serif\" font-size=\"{}\" fill=\"{}\" text-anchor=\"{}\" dominant-baseline=\"{}\">{}</text>",
             fmt_number(at[0]),
@@ -211,7 +216,7 @@ pub(crate) fn render_rich_text(text: &str, at: Pt, size_px: f64, anchor: Anchor,
             color.to_hex(),
             anchor.horizontal(),
             anchor.vertical(),
-            escape(&plain)
+            body
         );
     }
 
@@ -910,9 +915,48 @@ fn math_script(ch: char) -> Option<char> {
     })
 }
 
-/// Returns whether `ch` requires the `Libertinus Math` font family (Unicode Mathematical Alphanumeric Symbols).
+/// Returns whether `ch` requires the `Libertinus Math` font family.
+///
+/// Covers the Unicode Mathematical Alphanumeric Symbols block (`>= U+1D400`) and the eight BMP
+/// letterlike calligraphic capitals omitted by `Libertinus Serif`.
 fn needs_math_font(ch: char) -> bool {
     (ch as u32) >= 0x1D400
+        || matches!(
+            ch,
+            '\u{210B}' | '\u{2110}' | '\u{2112}' | '\u{211B}' | '\u{212C}' | '\u{2130}' | '\u{2131}' | '\u{2133}'
+        )
+}
+
+/// XML-escapes plain text while wrapping contiguous `needs_math_font` runs in `Libertinus Math`.
+fn render_plain_with_math_font(plain: &str) -> String {
+    let mut out = String::new();
+    let mut run = String::new();
+    let mut run_is_math = false;
+    for ch in plain.chars() {
+        let ch_is_math = needs_math_font(ch);
+        if !run.is_empty() && ch_is_math != run_is_math {
+            if run_is_math {
+                out.push_str("<tspan font-family=\"Libertinus Math\">");
+                out.push_str(&escape(&run));
+                out.push_str("</tspan>");
+            } else {
+                out.push_str(&escape(&run));
+            }
+            run.clear();
+        }
+        run_is_math = ch_is_math;
+        run.push(ch);
+    }
+    if !run.is_empty() {
+        if run_is_math {
+            out.push_str("<tspan font-family=\"Libertinus Math\">");
+            out.push_str(&escape(&run));
+            out.push_str("</tspan>");
+        } else {
+            out.push_str(&escape(&run));
+        }
+    }
+    out
 }
 
 /// Returns the style of a literal character.
@@ -1871,22 +1915,32 @@ mod tests {
         let c = label(r"\mathcal{C}", 12.0).unwrap();
         assert_eq!(c.fragment.matches("font-family=\"Libertinus Math\"").count(), 1);
         assert!(c.fragment.contains("<tspan font-family=\"Libertinus Math\">\u{1D49E}</tspan>"));
-        // BMP script letters (like L = U+2112) stay in Libertinus Serif, while SMP letters switch to Libertinus Math.
+        // BMP script letters (like B = U+212C, L = U+2112) also route to Libertinus Math and merge with SMP runs.
+        let b = label(r"\mathcal{B}", 12.0).unwrap();
+        assert_eq!(b.fragment.matches("font-family=\"Libertinus Math\"").count(), 1);
+        assert!(b.fragment.contains("<tspan font-family=\"Libertinus Math\">\u{212C}</tspan>"));
+        let l = label(r"\mathcal{L}", 12.0).unwrap();
+        assert_eq!(l.fragment.matches("font-family=\"Libertinus Math\"").count(), 1);
+        assert!(l.fragment.contains("<tspan font-family=\"Libertinus Math\">\u{2112}</tspan>"));
         let cl = label(r"\mathcal{CL}", 12.0).unwrap();
         assert_eq!(cl.fragment.matches("font-family=\"Libertinus Math\"").count(), 1);
-        assert!(cl.fragment.contains('\u{1D49E}'));
-        assert!(cl.fragment.contains('\u{2112}'));
-        // All 26 uppercase letters map cleanly.
+        assert!(cl.fragment.contains("<tspan font-family=\"Libertinus Math\">\u{1D49E}\u{2112}</tspan>"));
+        // All 26 uppercase letters map cleanly into a single Libertinus Math run (zero bare Serif script capitals).
         let all_upper = label(r"\mathcal{ABCDEFGHIJKLMNOPQRSTUVWXYZ}", 12.0).unwrap();
-        assert!(all_upper.fragment.contains('\u{212C}')); // B
-        assert!(all_upper.fragment.contains('\u{2130}')); // E
-        assert!(all_upper.fragment.contains('\u{2131}')); // F
-        assert!(all_upper.fragment.contains('\u{210B}')); // H
-        assert!(all_upper.fragment.contains('\u{2110}')); // I
-        assert!(all_upper.fragment.contains('\u{2112}')); // L
-        assert!(all_upper.fragment.contains('\u{2133}')); // M
-        assert!(all_upper.fragment.contains('\u{211B}')); // R
-                                                          // Non-uppercase and structured arguments are rejected.
+        assert_eq!(all_upper.fragment.matches("font-family=\"Libertinus Math\"").count(), 1);
+        for ch in [
+            '\u{212C}', '\u{2130}', '\u{2131}', '\u{210B}', '\u{2110}', '\u{2112}', '\u{2133}', '\u{211B}',
+        ] {
+            assert!(all_upper.fragment.contains(ch));
+        }
+        // Plain-text render_rich_text without `$...$` also wraps BMP/SMP script capitals in Libertinus Math.
+        let plain_bmp = render_rich_text("Cost \u{2112} and \u{1D49E} end", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK);
+        assert!(plain_bmp.contains(
+            "Cost <tspan font-family=\"Libertinus Math\">\u{2112}</tspan> and <tspan font-family=\"Libertinus Math\">\u{1D49E}</tspan> end"
+        ));
+        let plain_merged = render_rich_text("\u{1D49E}\u{2112}", [0.0, 0.0], 10.0, Anchor::StartBaseline, Color::BLACK);
+        assert!(plain_merged.contains("<tspan font-family=\"Libertinus Math\">\u{1D49E}\u{2112}</tspan>"));
+        // Non-uppercase and structured arguments are rejected.
         assert!(label(r"\mathcal{1}", 12.0).is_err());
         assert!(label(r"\mathcal{\sqrt{A}}", 12.0).is_err());
 

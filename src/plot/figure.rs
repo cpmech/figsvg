@@ -610,4 +610,40 @@ mod tests {
         assert_eq!(shared_group_limits(&[], Scale::Linear, true), None);
         assert_eq!(shared_group_limits(&[], Scale::Log10, false), None);
     }
+
+    #[test]
+    fn share_x_and_share_y_unify_matching_symlog_and_isolate_differing_symlog() {
+        let s1 = Scale::Symlog {
+            linthresh: 0.2,
+            linscale: 1.15,
+        };
+        let s2 = Scale::Symlog {
+            linthresh: 1.0,
+            linscale: 1.15,
+        };
+
+        // Matching symlog scales share x limits across rows in the same column and hide top tick labels.
+        let mut fig_same = Figure::new(400.0, 360.0);
+        fig_same.grid(2, 1).share_x(true);
+        fig_same.axes(0, 0).x_scale(s1).plot(&[-0.2, 10.0], &[0.0, 1.0]);
+        fig_same.axes(1, 0).x_scale(s1).plot(&[-0.2, 1000.0], &[0.0, 2.0]);
+        let svg_same = fig_same.finish();
+        assert_eq!(svg_same.matches(">1000</text>").count(), 1);
+
+        // Differing symlog scales stay independent even with share_x(true) / share_y(true).
+        let mut fig_diff = Figure::new(400.0, 360.0);
+        fig_diff.grid(2, 1).share_x(true);
+        fig_diff.axes(0, 0).x_scale(s1).xlim(-0.3, 10.0).plot(&[-0.2, 10.0], &[0.0, 1.0]);
+        fig_diff.axes(1, 0).x_scale(s2).xlim(-2.0, 1000.0).plot(&[-1.0, 1000.0], &[0.0, 2.0]);
+        let svg_diff = fig_diff.finish();
+        assert!(svg_diff.contains(">0.2</text>"));
+        assert!(svg_diff.contains(">1000</text>"));
+
+        let mut fig_y = Figure::new(500.0, 260.0);
+        fig_y.grid(1, 2).share_y(true);
+        fig_y.axes(0, 0).y_scale(s1).plot(&[0.0, 1.0], &[-0.2, 10.0]);
+        fig_y.axes(0, 1).y_scale(s1).plot(&[0.0, 1.0], &[-0.2, 1000.0]);
+        let svg_y = fig_y.finish();
+        assert_eq!(svg_y.matches(">1000</text>").count(), 1);
+    }
 }

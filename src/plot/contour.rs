@@ -1289,7 +1289,17 @@ fn refine_grid(xs: &[f64], ys: &[f64], zs: &[f64], k: usize) -> (Vec<f64>, Vec<f
                 for sx in 0..sx_end {
                     let u = sx as f64 / k as f64;
                     let rix = ix * k + sx;
-                    let z = (1.0 - u) * (1.0 - v) * z00 + u * (1.0 - v) * z10 + (1.0 - u) * v * z01 + u * v * z11;
+                    let z = match (sx == 0, sx == k, sy == 0, sy == k) {
+                        (true, _, true, _) => z00,
+                        (_, true, true, _) => z10,
+                        (true, _, _, true) => z01,
+                        (_, true, _, true) => z11,
+                        (_, _, true, _) => (1.0 - u) * z00 + u * z10,
+                        (_, _, _, true) => (1.0 - u) * z01 + u * z11,
+                        (true, _, _, _) => (1.0 - v) * z00 + v * z01,
+                        (_, true, _, _) => (1.0 - v) * z10 + v * z11,
+                        _ => (1.0 - u) * (1.0 - v) * z00 + u * (1.0 - v) * z10 + (1.0 - u) * v * z01 + u * v * z11,
+                    };
                     rzs[riy * rnx + rix] = z;
                 }
             }
@@ -2237,5 +2247,69 @@ mod tests {
         assert_eq!(flat_svg.matches("<polygon ").count(), 1);
         let expected_hex = Colormap::YlOrRd.sample(0.5).to_hex();
         assert!(flat_svg.contains(&expected_hex));
+
+        // Exact shared fill colors across panels under z_range, including out-of-range bottom/top clamping.
+        let mut ax_bottom = Axes::new();
+        ax_bottom
+            .contour(&[0.0, 1.0], &[0.0, 1.0], &[-5.0, -4.0, -3.0, -2.0])
+            .colormap(Colormap::YlOrRd)
+            .z_range(0.0, 1.0)
+            .num_levels(5)
+            .lines(false)
+            .colorbar(false);
+        let bot_svg = ax_bottom.finish(200.0, 160.0);
+        let bottom_band_hex = Colormap::YlOrRd.sample(0.125).to_hex();
+        assert!(bot_svg.contains(&format!("fill=\"{bottom_band_hex}\"")));
+
+        let mut ax_top = Axes::new();
+        ax_top
+            .contour(&[0.0, 1.0], &[0.0, 1.0], &[2.0, 3.0, 4.0, 5.0])
+            .colormap(Colormap::YlOrRd)
+            .z_range(0.0, 1.0)
+            .num_levels(5)
+            .lines(false)
+            .colorbar(false);
+        let top_svg = ax_top.finish(200.0, 160.0);
+        let top_band_hex = Colormap::YlOrRd.sample(0.875).to_hex();
+        assert!(top_svg.contains(&format!("fill=\"{top_band_hex}\"")));
+
+        // Shared z_range across two panels emits identical fill hex for the same scalar subrange.
+        let mut ax_p1 = Axes::new();
+        ax_p1
+            .contour(&[0.0, 1.0], &[0.0, 1.0], &[0.3, 0.35, 0.4, 0.45])
+            .colormap(Colormap::Viridis)
+            .z_range(0.0, 1.0)
+            .num_levels(5)
+            .lines(false)
+            .colorbar(false);
+        let mut ax_p2 = Axes::new();
+        ax_p2
+            .contour(&[0.0, 1.0], &[0.0, 1.0], &[0.3, 0.35, 0.4, 0.45])
+            .colormap(Colormap::Viridis)
+            .z_range(0.0, 1.0)
+            .num_levels(5)
+            .lines(false)
+            .colorbar(false);
+        let band1_hex = Colormap::Viridis.sample(0.375).to_hex();
+        assert!(ax_p1.finish(200.0, 160.0).contains(&format!("fill=\"{band1_hex}\"")));
+        assert!(ax_p2.finish(200.0, 160.0).contains(&format!("fill=\"{band1_hex}\"")));
+
+        // refine_grid(2) preserves valid shared edges/corners adjacent to a NaN cell without 0.0 * NaN tainting.
+        let nxs = [0.0, 1.0, 2.0];
+        let nys = [0.0, 1.0];
+        let nzs = [1.0, 2.0, f64::NAN, 3.0, 4.0, 5.0];
+        let (rxs, rys, rzs) = refine_grid(&nxs, &nys, &nzs, 2);
+        let rnx = rxs.len();
+        assert_eq!(rnx, 5);
+        assert_eq!(rys.len(), 3);
+        // Entire left cell (rix in 0..=2, riy in 0..=2) must remain finite, including the shared right edge rix == 2.
+        for riy in 0..3 {
+            for rix in 0..=2 {
+                assert!(
+                    rzs[riy * rnx + rix].is_finite(),
+                    "valid vertex ({rix}, {riy}) was tainted by NaN neighbor"
+                );
+            }
+        }
     }
 }

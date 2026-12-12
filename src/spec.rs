@@ -13,7 +13,7 @@ use crate::plot::colormap::Colormap;
 use crate::plot::contour::ColorbarPos;
 use crate::plot::figure::Figure;
 use crate::plot::hist::HistStyle;
-use crate::plot::legend::LegendPos;
+use crate::plot::legend::{BoxAnchor, LegendPos};
 use crate::plot::series::RayEndpoint;
 use crate::plot::ticks::TickSpec;
 use crate::style::{Color, LineStyle, Marker};
@@ -27,13 +27,13 @@ pub const SPEC_SCHEMA: &str = r##"{
   "$options": {
     "shared_colorbar": "right | left | top | bottom",
     "ticks_x / ticks_y": "auto | none | pi | <count> | {\"step\": 0.5, \"minor\": 0.1, \"decimals\": 1} | {\"custom\": [[0, \"A\"]]}",
-    "legend": "bool | best | upper_right | upper_left | lower_right | lower_left | center_right | center_left | outside_top | outside_bottom | outside_right | {\"pos\": \"best\", \"num_col\": 2, \"frame\": true, \"font_size\": 8.5, \"handle_len\": 18, \"title\": \"Legend\"}",
+    "legend": "bool | best | upper_right | upper_left | upper_center | lower_right | lower_left | lower_center | center_right | center_left | outside_top | outside_bottom | outside_right | {\"pos\": \"best\" | {\"u\": 0.5, \"v\": 0.8, \"anchor\": \"center\"}, \"num_col\": 2, \"frame\": true, \"font_size\": 8.5, \"handle_len\": 18, \"title\": \"Legend\"}",
     "line / scatter": "accepts x & y arrays, or external {\"csv\": \"data.csv\", \"x_col\": \"0\", \"y_col\": \"1\"} via render_json_with_base / CLI; style: - | -- | : | -. | none",
     "bar": "positions + values, or categories + values; colors: array of color names or hex strings; value_labels: none | edge | center",
     "bar value_labels": "none | edge | center",
     "hist style": "bar | stacked | step | stepfilled; bins: <count> | [edge0, edge1, ...]",
     "hist labels": "multi-series histogram: series: [[...], [...]] with labels: [\"set A\", \"set B\"]",
-    "contour": "rectilinear (xs, ys, zs) or triangulated (+ triangles: [[i0,i1,i2], ...]); colormap: viridis | cividis | inferno | rdbu | coolwarm | terrain | greys | blues; num_levels: automatic level count; selected_color: used with selected_level; colors: array of color names or hex strings; colorbar_pos: right | left | top | bottom",
+    "contour": "rectilinear (xs, ys, zs) or triangulated (+ triangles: [[i0,i1,i2], ...]); colormap: viridis | cividis | inferno | rdbu | coolwarm | terrain | greys | blues | ylorrd; num_levels: automatic level count; selected_color: used with selected_level; colors: array of color names or hex strings; colorbar_pos: right | left | top | bottom",
     "slope_icon": "slope, x, y, above, length, length_px, text_h, text_v",
     "ray": "horizontal (default), slope, or (x1, y1)",
     "csv series": "{\"type\": \"line\", \"csv\": \"data.csv\", \"x_col\": \"eps\", \"y_col\": \"sig\"} is resolved by render_json_with_base / the CLI and rejected by render_json"
@@ -765,7 +765,13 @@ fn apply_legend_spec(ax: &mut Axes, val: &JsonValue) -> Result<(), String> {
             ax.legend(parse_legend_pos(s)?);
         }
         JsonValue::Obj(m) => {
-            let pos = obj_str(m, "pos").map(parse_legend_pos).transpose()?.unwrap_or(LegendPos::Best);
+            let pos = match m.get("pos") {
+                Some(JsonValue::Str(s)) => parse_legend_pos(s)?,
+                Some(JsonValue::Obj(pm)) => parse_fractional_legend_pos(pm)?,
+                Some(_) => return Err("legend pos must be a string or {\"u\", \"v\", \"anchor\"?} object".to_string()),
+                None if m.contains_key("u") || m.contains_key("v") => parse_fractional_legend_pos(m)?,
+                None => LegendPos::Best,
+            };
             let leg = ax.legend(pos);
             if let Some(nc) = obj_usize(m, "num_col") {
                 leg.num_col(nc);
@@ -788,20 +794,44 @@ fn apply_legend_spec(ax: &mut Axes, val: &JsonValue) -> Result<(), String> {
     Ok(())
 }
 
-/// Parses a legend position name such as `"best"`, `"upper_right"`, `"outside_top"`.
+/// Parses a legend position name such as `"best"`, `"upper_right"`, `"lower_center"`, `"outside_top"`.
 pub fn parse_legend_pos(s: &str) -> Result<LegendPos, String> {
     match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "best" | "auto" => Ok(LegendPos::Best),
         "upper_right" | "ur" | "top_right" => Ok(LegendPos::UpperRight),
         "upper_left" | "ul" | "top_left" => Ok(LegendPos::UpperLeft),
+        "upper_center" | "uc" | "top_center" => Ok(LegendPos::UpperCenter),
         "lower_right" | "lr" | "bottom_right" => Ok(LegendPos::LowerRight),
         "lower_left" | "ll" | "bottom_left" => Ok(LegendPos::LowerLeft),
+        "lower_center" | "lc" | "bottom_center" => Ok(LegendPos::LowerCenter),
         "center_right" | "cr" => Ok(LegendPos::CenterRight),
         "center_left" | "cl" => Ok(LegendPos::CenterLeft),
         "outside_top" | "top" => Ok(LegendPos::OutsideTop),
         "outside_bottom" | "bottom" => Ok(LegendPos::OutsideBottom),
         "outside_right" | "right" => Ok(LegendPos::OutsideRight),
         other => Err(format!("unknown legend position `{other}`")),
+    }
+}
+
+fn parse_fractional_legend_pos(m: &BTreeMap<String, JsonValue>) -> Result<LegendPos, String> {
+    let u = obj_f64(m, "u").ok_or_else(|| "fractional legend position requires numeric `u`".to_string())?;
+    let v = obj_f64(m, "v").ok_or_else(|| "fractional legend position requires numeric `v`".to_string())?;
+    let anchor = obj_str(m, "anchor").map(parse_box_anchor).transpose()?.unwrap_or(BoxAnchor::Center);
+    Ok(LegendPos::Fractional { u, v, anchor })
+}
+
+fn parse_box_anchor(s: &str) -> Result<BoxAnchor, String> {
+    match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "lower_left" | "ll" | "bottom_left" => Ok(BoxAnchor::LowerLeft),
+        "lower_center" | "lc" | "bottom_center" => Ok(BoxAnchor::LowerCenter),
+        "lower_right" | "lr" | "bottom_right" => Ok(BoxAnchor::LowerRight),
+        "center_left" | "cl" => Ok(BoxAnchor::CenterLeft),
+        "center" | "c" => Ok(BoxAnchor::Center),
+        "center_right" | "cr" => Ok(BoxAnchor::CenterRight),
+        "upper_left" | "ul" | "top_left" => Ok(BoxAnchor::UpperLeft),
+        "upper_center" | "uc" | "top_center" => Ok(BoxAnchor::UpperCenter),
+        "upper_right" | "ur" | "top_right" => Ok(BoxAnchor::UpperRight),
+        other => Err(format!("unknown legend anchor `{other}`")),
     }
 }
 
@@ -1635,5 +1665,39 @@ mod tests {
 
         let _ = std::fs::remove_file(&csv_path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn legend_positions_fractional_and_ylorrd_spec_parse() {
+        assert_eq!(parse_legend_pos("lower_center").unwrap(), LegendPos::LowerCenter);
+        assert_eq!(parse_legend_pos("upper-center").unwrap(), LegendPos::UpperCenter);
+        assert_eq!(parse_legend_pos("lc").unwrap(), LegendPos::LowerCenter);
+        assert_eq!(parse_legend_pos("uc").unwrap(), LegendPos::UpperCenter);
+
+        for anchor in [
+            "lower_left",
+            "lower_center",
+            "lower_right",
+            "center_left",
+            "center",
+            "center_right",
+            "upper_left",
+            "upper_center",
+            "upper_right",
+        ] {
+            let spec = format!(
+                r#"{{"panels":[{{"legend":{{"pos":{{"u":0.5,"v":0.5,"anchor":"{anchor}"}}}},"series":[{{"type":"line","x":[0,1],"y":[0,1],"label":"A"}}]}}]}}"#
+            );
+            assert!(render_json(&spec).unwrap().contains(">A</text>"));
+        }
+
+        let flat_frac = r#"{"panels":[{"legend":{"u":0.3,"v":0.7},"series":[{"type":"line","x":[0,1],"y":[0,1],"label":"B"}]}]}"#;
+        assert!(render_json(flat_frac).unwrap().contains(">B</text>"));
+
+        let ylorrd = r#"{"panels":[{"series":[{"type":"contour","xs":[0,1],"ys":[0,1],"zs":[0,0.5,0.5,1],"colormap":"ylorrd"}]}]}"#;
+        assert!(render_json(ylorrd).unwrap().contains("<path "));
+
+        assert!(render_json(r#"{"panels":[{"legend":{"pos":123}}]}"#).is_err());
+        assert!(render_json(r#"{"panels":[{"legend":{"pos":{"u":0.5,"v":0.5,"anchor":"nope"}}}]}"#).is_err());
     }
 }

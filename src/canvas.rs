@@ -1041,14 +1041,38 @@ mod tests {
     #[test]
     fn filled_cross_marker_emits_polygon_heavier_than_cross_lines() {
         let mut c_cross = Canvas::new(40.0, 40.0);
-        c_cross.marker([20.0, 20.0], &MarkerStyle::filled(Marker::Cross, Color::BLACK));
+        let style_cross = MarkerStyle::filled(Marker::Cross, Color::BLACK);
+        c_cross.marker([20.0, 20.0], &style_cross);
         let s_cross = c_cross.finish();
         assert_eq!(s_cross.matches("<line ").count(), 2);
 
         let mut c_filled = Canvas::new(40.0, 40.0);
-        c_filled.marker([20.0, 20.0], &MarkerStyle::filled(Marker::FilledCross, Color::BLACK));
+        let style_filled = MarkerStyle::filled(Marker::FilledCross, Color::BLACK);
+        c_filled.marker([20.0, 20.0], &style_filled);
         let s_filled = c_filled.finish();
         assert_eq!(s_filled.matches("<polygon ").count(), 1);
         assert!(s_filled.contains("fill=\"#000000\""));
+
+        // Compare polygon ink area (shoelace formula) against Cross line-stroke ink area.
+        let pts_str = s_filled.split("points=\"").nth(1).unwrap().split('"').next().unwrap();
+        let pts: Vec<[f64; 2]> = pts_str
+            .split_whitespace()
+            .map(|p| {
+                let mut it = p.split(',');
+                [it.next().unwrap().parse::<f64>().unwrap(), it.next().unwrap().parse::<f64>().unwrap()]
+            })
+            .collect();
+        let mut area2 = 0.0;
+        for i in 0..pts.len() {
+            let j = (i + 1) % pts.len();
+            area2 += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1];
+        }
+        let filled_area = 0.5 * area2.abs();
+        let arm_len = style_cross.size_px * std::f64::consts::SQRT_2;
+        let cross_ink_upper = 2.0 * arm_len * style_cross.stroke.width;
+        assert!(
+            filled_area > cross_ink_upper,
+            "FilledCross area {filled_area:.2} must exceed Cross stroke ink {cross_ink_upper:.2}"
+        );
     }
 }

@@ -20,8 +20,9 @@ All notable changes to this project are documented in this file. The format foll
   and participating in the legend.
 - `TitleAlign::{Left, Center, Right}` with `Axes::title_align` and `Figure::title_align`.
 - `LegendPos::{LowerCenter, UpperCenter, Fractional { u, v, anchor }}` and `BoxAnchor`.
-- `\mathcal{A}`–`\mathcal{Z}` in `figsvg::math`, emitting `font-family="Libertinus Math"` on runs
-  containing code points `>= U+1D400` and adding script-capital advance widths.
+- `\mathcal{A}`–`\mathcal{Z}` in `figsvg::math`, emitting `font-family="Libertinus Math"` on
+  calligraphic capitals (including the eight BMP letterlike script code points and `>= U+1D400`
+  runs, in both math and plain-text `rich_text` spans) and adding script-capital advance widths.
 - `Marker::FilledCross` (`"X"`, `"filled_cross"`) and `LinePlot::zorder(i32)` stable draw ordering.
 - `InsetSpec::connector_corners(Corner, Corner)` and `Corner::{LowerLeft, LowerRight, UpperLeft, UpperRight}`.
 
@@ -29,6 +30,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - `Marker::parse("X")` now maps to `Marker::FilledCross` (previously `Marker::Cross`; `"x"` and
   `"cross"` remain `Marker::Cross`).
+- `Scale` and `LegendPos` derive `PartialEq` without `Eq` because `Scale::Symlog` and
+  `LegendPos::Fractional` carry `f64` payloads.
 
 ## [2.0.0] - 2026-12-11
 
