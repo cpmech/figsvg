@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - Opaque white page background (`Some(Color::WHITE)`) is now the default across `Canvas`, `Figure`,
   `Axes`, and `Axes3D` (pass `None` to `set_background` / `background` for a transparent SVG).
+- Linear auto-ticks now select the nice 1–2–2.5–5 step whose aligned ticks inside `[min, max]`
+  match the target count most closely, keeping label density consistent on unaligned ranges.
 
 ### Added
 

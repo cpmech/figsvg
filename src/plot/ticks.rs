@@ -162,16 +162,21 @@ fn linear_auto_ticks(min: f64, max: f64, target: usize) -> TickSet {
     };
     let exp = raw.log10().floor();
     let mag = 10.0_f64.powf(exp);
-    let mut step = 10.0 * mag;
+    if !mag.is_finite() || mag <= 0.0 {
+        return TickSet::default();
+    }
+    let mut step = mag;
     let mut minor_divs = 5;
     let mut best = usize::MAX;
     for (frac, divs) in [(1.0, 5), (2.0, 4), (2.5, 5), (5.0, 5), (10.0, 5)] {
         let candidate = frac * mag;
-        let distance = aligned_tick_count(min, max, candidate).abs_diff(target);
-        if distance < best || (distance == best && candidate > step) {
-            step = candidate;
-            minor_divs = divs;
-            best = distance;
+        if let Some(count) = aligned_tick_count(min, max, candidate) {
+            let distance = count.abs_diff(target);
+            if distance < best || (distance == best && candidate > step) {
+                step = candidate;
+                minor_divs = divs;
+                best = distance;
+            }
         }
     }
     let minor_step = step / minor_divs as f64;
@@ -179,14 +184,22 @@ fn linear_auto_ticks(min: f64, max: f64, target: usize) -> TickSet {
 }
 
 /// Number of multiples of `step` inside `[min, max]`, with the tolerance [`linear_step_ticks`] uses.
-fn aligned_tick_count(min: f64, max: f64, step: f64) -> usize {
-    let eps = step * 1e-9;
-    let start = ((min - eps) / step).ceil() as i64;
-    let end = ((max + eps) / step).floor() as i64;
-    if end < start {
-        0
+///
+/// Returns `None` when `step` is not finite and positive, or when the scaled endpoints overflow.
+fn aligned_tick_count(min: f64, max: f64, step: f64) -> Option<usize> {
+    if !step.is_finite() || step <= 0.0 {
+        return None;
+    }
+    let start = (min / step - 1e-9).ceil();
+    let end = (max / step + 1e-9).floor();
+    let count = end - start + 1.0;
+    if !count.is_finite() {
+        return None;
+    }
+    if count <= 0.0 {
+        Some(0)
     } else {
-        (end - start + 1) as usize
+        Some(count.min(usize::MAX as f64) as usize)
     }
 }
 
@@ -895,6 +908,14 @@ mod tests {
         assert_eq!(labels(-82.0, 82.0, &TickSpec::Count(3), 190.0, false), vec!["−50", "0", "50"]);
         assert_eq!(labels(0.0, 10.0, &TickSpec::Count(4), 300.0, false), vec!["0", "5", "10"]);
         assert!(labels(-1.8, 1.8, &TickSpec::Auto, 300.0, false).len() >= 6);
+
+        // Extreme subnormal and near-f64::MAX ranges must not panic or discard finite steps.
+        assert!(labels(0.0, 5e-324, &TickSpec::Auto, 260.0, false).is_empty());
+        assert!(labels(-5e-324, 5e-324, &TickSpec::Auto, 260.0, false).is_empty());
+        assert_eq!(labels(0.5e308, 1.6e308, &TickSpec::Count(2), 200.0, false), vec!["$10^{308}$"]);
+        assert_eq!(aligned_tick_count(0.0, 1.0, 0.0), None);
+        assert_eq!(aligned_tick_count(0.0, f64::MAX, 1e-10), None);
+        assert_eq!(aligned_tick_count(0.2, 0.8, 1.0), Some(0));
     }
 
     #[test]
