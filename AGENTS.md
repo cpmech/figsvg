@@ -41,19 +41,19 @@ Output is deterministic: the same input writes the same bytes.
   `c82daa8b35dc94f65b2a44956e2bd31c` unless the math renderer or sheet changes on purpose, in which
   case update both the asset and this line.
 - Plot sheet: `cargo run --example plot_sheet` rewrites `assets/plot-sheet.svg`; its md5 must stay
-  `5fe4491c1a1ca5723480c04c8d23e5e0` unless the plot renderer or sheet changes on purpose, in which
+  `11209572ce9fbfd16ed01731af2c66f0` unless the plot renderer or sheet changes on purpose, in which
   case update both the asset and this line.
 - Bar & histogram sheet: `cargo run --example bar_hist_sheet` rewrites `assets/bar-hist-sheet.svg`;
   its md5 must stay `fb9928f7fe33ed51f5ffc1d9ca3961a8` unless the bar/histogram renderer or sheet
   changes on purpose, in which case update both the asset and this line.
 - Contour sheet: `cargo run --example contour_sheet` rewrites `assets/contour-sheet.svg`; its md5 must
-  stay `c684910b275acd8eba84336a99c71440` unless the contour renderer or sheet changes on purpose, in
+  stay `1cbd1a47c0b929ead50f1cfbf796a283` unless the contour renderer or sheet changes on purpose, in
   which case update both the asset and this line.
 - Diagram sheet: `cargo run --example diagram_sheet` rewrites `assets/diagram-sheet.svg`; its md5 must
   stay `d91f2055031a932f7fb11c23a942df4e` unless the diagram renderer or sheet changes on purpose, in
   which case update both the asset and this line.
 - Surface3D sheet: `cargo run --example surface3d_sheet` rewrites `assets/surface3d-sheet.svg`; its md5
-  must stay `188dc17be89376c903704492ee6f2d72` unless the 3D surface renderer or sheet changes on
+  must stay `d3d151a7e3d62837b1b1a8eb1f9627b0` unless the 3D surface renderer or sheet changes on
   purpose, in which case update both the asset and this line.
 - Reference sheets + SVG rasterization: `zscripts/check-sheets.bash` (pass `--require-rsvg` in CI).
 - Spelling: `zscripts/check-american-english.bash .` — American English everywhere (comments, docs,

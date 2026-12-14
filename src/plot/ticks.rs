@@ -149,6 +149,9 @@ pub fn generate_ticks(min: f64, max: f64, scale: Scale, spec: &TickSpec, axis_px
 }
 
 /// Computes a clean 1-2-2.5-5 nice step for a linear range `[min, max]`.
+///
+/// The step is the nice step whose aligned ticks land closest to `target`, so a range whose bounds
+/// miss the step grid keeps its label density instead of dropping to two labels.
 fn linear_auto_ticks(min: f64, max: f64, target: usize) -> TickSet {
     let denom = (target.saturating_sub(1).max(1)) as f64;
     let span = max - min;
@@ -159,21 +162,32 @@ fn linear_auto_ticks(min: f64, max: f64, target: usize) -> TickSet {
     };
     let exp = raw.log10().floor();
     let mag = 10.0_f64.powf(exp);
-    let frac = raw / mag;
-    let (nice_frac, minor_divs) = if frac <= 1.25 {
-        (1.0, 5)
-    } else if frac <= 2.25 {
-        (2.0, 4)
-    } else if frac <= 3.25 {
-        (2.5, 5)
-    } else if frac <= 7.0 {
-        (5.0, 5)
-    } else {
-        (10.0, 5)
-    };
-    let step = nice_frac * mag;
+    let mut step = 10.0 * mag;
+    let mut minor_divs = 5;
+    let mut best = usize::MAX;
+    for (frac, divs) in [(1.0, 5), (2.0, 4), (2.5, 5), (5.0, 5), (10.0, 5)] {
+        let candidate = frac * mag;
+        let distance = aligned_tick_count(min, max, candidate).abs_diff(target);
+        if distance < best || (distance == best && candidate > step) {
+            step = candidate;
+            minor_divs = divs;
+            best = distance;
+        }
+    }
     let minor_step = step / minor_divs as f64;
     linear_step_ticks(min, max, step, Some(minor_step), None)
+}
+
+/// Number of multiples of `step` inside `[min, max]`, with the tolerance [`linear_step_ticks`] uses.
+fn aligned_tick_count(min: f64, max: f64, step: f64) -> usize {
+    let eps = step * 1e-9;
+    let start = ((min - eps) / step).ceil() as i64;
+    let end = ((max + eps) / step).floor() as i64;
+    if end < start {
+        0
+    } else {
+        (end - start + 1) as usize
+    }
 }
 
 /// Generates ticks at integer multiples of `step` inside `[min, max]`.
@@ -865,6 +879,22 @@ mod tests {
         assert!(ticks.major.iter().any(|t| t.label == "0"));
         assert!(ticks.major.iter().any(|t| t.label.starts_with('−')));
         assert!(!ticks.minor.is_empty());
+    }
+
+    #[test]
+    fn linear_auto_ticks_keep_target_count_on_unaligned_ranges() {
+        let labels = |min: f64, max: f64, spec: &TickSpec, axis_px: f64, vertical: bool| -> Vec<String> {
+            generate_ticks(min, max, Scale::Linear, spec, axis_px, vertical)
+                .major
+                .into_iter()
+                .map(|tick| tick.label)
+                .collect()
+        };
+
+        assert_eq!(labels(6.07, 10.0, &TickSpec::Count(4), 90.0, true), vec!["7", "8", "9", "10"]);
+        assert_eq!(labels(-82.0, 82.0, &TickSpec::Count(3), 190.0, false), vec!["−50", "0", "50"]);
+        assert_eq!(labels(0.0, 10.0, &TickSpec::Count(4), 300.0, false), vec!["0", "5", "10"]);
+        assert!(labels(-1.8, 1.8, &TickSpec::Auto, 300.0, false).len() >= 6);
     }
 
     #[test]

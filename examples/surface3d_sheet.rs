@@ -113,7 +113,7 @@ fn main() {
 
     {
         let ax = fig.axes_3d(1, 1);
-        ax.surface(&xh, &yh, &zh).colormap(Colormap::Terrain).z_range(0.0, 10.0);
+        ax.surface(&xh, &yh, &zh).colormap(Colormap::Viridis).z_range(0.0, 10.0);
         ax.box_aspect([1.0, 1.0, 0.9]);
         ax.show_box(true);
         ax.labels("$x$", "$y$", "$z$");
