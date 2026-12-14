@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 370 330" width="370" height="330">
+<rect x="0" y="0" width="370" height="330" stroke="none" fill="#ffffff" />
 <line x1="12" y1="18" x2="82" y2="18" stroke="#000000" stroke-width="0.53" stroke-linecap="round" stroke-linejoin="round" fill="none" />
 <text x="88" y="21.2" font-family="Libertinus Serif" font-size="9" fill="#000000" text-anchor="start" dominant-baseline="auto">0.53 px</text>
 <line x1="12" y1="34" x2="82" y2="34" stroke="#000000" stroke-width="0.93" stroke-linecap="round" stroke-linejoin="round" fill="none" />

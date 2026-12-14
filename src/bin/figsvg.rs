@@ -38,7 +38,7 @@ PLOT OPTIONS:
   --log-y                 Use base-10 log scale on y-axis
   --open-frame            Use open left+bottom spines
   --legend <pos>          Legend position (best, upper_right, outside_top, ...)
-  --bg <color>            Optional page background color (e.g. #ffffff)
+  --bg <color|none>       Page background color (default #ffffff; none for transparent)
 ";
 
 fn main() -> ExitCode {
@@ -134,7 +134,7 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
     let mut log_y = false;
     let mut open_frame = false;
     let mut legend_pos: Option<LegendPos> = None;
-    let mut bg: Option<Color> = None;
+    let mut bg: Option<Option<Color>> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -188,7 +188,11 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
             }
             "--bg" => {
                 let raw = next(&mut i, flag)?;
-                bg = Some(Color::parse(&raw).map_err(|e| format!("--bg `{raw}`: {e}"))?);
+                bg = if raw.eq_ignore_ascii_case("none") || raw.eq_ignore_ascii_case("transparent") {
+                    Some(None)
+                } else {
+                    Some(Some(Color::parse(&raw).map_err(|e| format!("--bg `{raw}`: {e}"))?))
+                };
             }
             other if other.starts_with('-') && other != "-" => {
                 return Err(format!("unknown option `{other}`"));
@@ -218,7 +222,9 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
     let x = table.column(&x_col)?;
 
     let mut fig = Figure::new(width, height);
-    fig.background(bg);
+    if let Some(bg_color) = bg {
+        fig.background(bg_color);
+    }
     let ax: &mut Axes = fig.axes(0, 0);
     ax.grid(grid).log_x(log_x).log_y(log_y);
     if open_frame {

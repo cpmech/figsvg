@@ -6,12 +6,15 @@
 //! and dependency-free.
 
 use std::cmp::Ordering;
+use std::path::Path;
 
 use crate::annotate::arrow_polyline;
 use crate::canvas::{Anchor, Canvas};
 use crate::geom::{Pt, Rect};
 use crate::math::estimate_rich_width;
-use crate::style::{Color, Fill, LineStyle, Stroke, LABEL_PX, STEEL_BLUE};
+use crate::plot::colormap::Colormap;
+use crate::plot::ticks::{generate_ticks, Scale, TickSpec};
+use crate::style::{Color, Fill, LineStyle, Stroke, LABEL_PX, STEEL_BLUE, TICK_PX};
 
 /// Default ambient lighting fraction in `[0, 1]`.
 const DEFAULT_AMBIENT: f64 = 0.44;
@@ -113,12 +116,15 @@ pub struct Surface3D {
     y: Vec<f64>,
     z: Vec<f64>,
     color: Color,
+    colormap: Option<Colormap>,
+    z_range: Option<(f64, f64)>,
     alpha: f64,
     edge_mode: FacetEdgeMode,
     wireframe: bool,
     ambient: f64,
     diffuse: f64,
     specular: f64,
+    shading_custom: bool,
     label: String,
 }
 
@@ -156,12 +162,15 @@ impl Surface3D {
             y: y[..n_use].to_vec(),
             z: z[..n_use].to_vec(),
             color: STEEL_BLUE,
+            colormap: None,
+            z_range: None,
             alpha: 1.0,
             edge_mode: FacetEdgeMode::AutoSeam,
             wireframe: false,
             ambient: DEFAULT_AMBIENT,
             diffuse: DEFAULT_DIFFUSE,
             specular: DEFAULT_SPECULAR,
+            shading_custom: false,
             label: String::new(),
         }
     }
@@ -176,6 +185,21 @@ impl Surface3D {
     pub fn color_str(&mut self, spec: &str) -> &mut Self {
         if let Ok(c) = Color::parse(spec) {
             self.color = c;
+        }
+        self
+    }
+
+    /// Colors each facet by its mean `z` height using `colormap` instead of a uniform base color.
+    pub fn colormap(&mut self, colormap: Colormap) -> &mut Self {
+        self.colormap = Some(colormap);
+        self
+    }
+
+    /// Sets an explicit `(zmin, zmax)` normalization range for [`Surface3D::colormap`].
+    pub fn z_range(&mut self, zmin: f64, zmax: f64) -> &mut Self {
+        if zmin.is_finite() && zmax.is_finite() {
+            let (lo, hi) = if zmin <= zmax { (zmin, zmax) } else { (zmax, zmin) };
+            self.z_range = Some((lo, hi));
         }
         self
     }
@@ -222,6 +246,8 @@ impl Surface3D {
     }
 
     /// Renders only the facet outlines without filled interiors when `true`.
+    ///
+    /// On a colormapped surface, each wire is colored by its facet's colormap value.
     pub fn wireframe(&mut self, flag: bool) -> &mut Self {
         self.wireframe = flag;
         if flag && !matches!(self.edge_mode, FacetEdgeMode::Explicit { .. }) {
@@ -237,12 +263,15 @@ impl Surface3D {
     pub fn shading(&mut self, ambient: f64, diffuse: f64, specular: f64) -> &mut Self {
         if ambient.is_finite() && ambient >= 0.0 {
             self.ambient = ambient.clamp(0.0, 1.0);
+            self.shading_custom = true;
         }
         if diffuse.is_finite() && diffuse >= 0.0 {
             self.diffuse = diffuse.clamp(0.0, 2.0);
+            self.shading_custom = true;
         }
         if specular.is_finite() && specular >= 0.0 {
             self.specular = specular.clamp(0.0, 1.0);
+            self.shading_custom = true;
         }
         self
     }
@@ -262,6 +291,25 @@ impl Surface3D {
             Some([x, y, z])
         } else {
             None
+        }
+    }
+
+    fn resolved_z_range(&self) -> (f64, f64) {
+        if let Some(range) = self.z_range {
+            return range;
+        }
+        let mut zmin = f64::INFINITY;
+        let mut zmax = f64::NEG_INFINITY;
+        for &zv in &self.z {
+            if zv.is_finite() {
+                zmin = zmin.min(zv);
+                zmax = zmax.max(zv);
+            }
+        }
+        if zmin.is_finite() && zmax.is_finite() {
+            (zmin, zmax)
+        } else {
+            (0.0, 1.0)
         }
     }
 }
@@ -461,6 +509,11 @@ pub struct Axes3D {
     camera: Camera3D,
     light_cam: [f64; 3],
     bounds: Option<Bounds3D>,
+    box_aspect: Option<[f64; 3]>,
+    show_box: bool,
+    axis_labels: [String; 3],
+    tick_font_size: f64,
+    background: Option<Color>,
     title: String,
     title_font_size: f64,
     padding_px: f64,
@@ -482,6 +535,11 @@ impl Axes3D {
             camera: Camera3D::default(),
             light_cam: v3_normalize(DEFAULT_LIGHT_CAM),
             bounds: None,
+            box_aspect: None,
+            show_box: false,
+            axis_labels: ["$x$".to_string(), "$y$".to_string(), "$z$".to_string()],
+            tick_font_size: TICK_PX,
+            background: Some(Color::WHITE),
             title: String::new(),
             title_font_size: LABEL_PX + 0.8,
             padding_px: 8.0,
@@ -597,6 +655,59 @@ impl Axes3D {
         self
     }
 
+    /// Sets the relative display box proportions `[ax, ay, az]` for normalizing anisotropic `(x, y, z)` ranges.
+    ///
+    /// When set, each coordinate range `[min, max]` is linearly scaled into `[-a/2, a/2]` prior to
+    /// projection while preserving original data values for ticks and colormaps.
+    pub fn box_aspect(&mut self, aspect: [f64; 3]) -> &mut Self {
+        if aspect.iter().all(|v| v.is_finite() && *v > 0.0) {
+            self.box_aspect = Some(aspect);
+        }
+        self
+    }
+
+    /// Enables or disables the 3D bounding box with back-wall grid lines, `x`/`y` axis labels, and `z` ticks.
+    pub fn show_box(&mut self, flag: bool) -> &mut Self {
+        self.show_box = flag;
+        self
+    }
+
+    /// Sets the `(x, y, z)` axis labels drawn when [`Axes3D::show_box`] is enabled.
+    pub fn labels(&mut self, x: &str, y: &str, z: &str) -> &mut Self {
+        self.axis_labels = [x.to_string(), y.to_string(), z.to_string()];
+        self
+    }
+
+    /// Sets the tick label font size in pixels when [`Axes3D::show_box`] is enabled.
+    pub fn tick_font_size(&mut self, size_px: f64) -> &mut Self {
+        if size_px.is_finite() && size_px > 0.0 {
+            self.tick_font_size = size_px;
+        }
+        self
+    }
+
+    /// Sets an optional opaque page background color when rendered standalone (`Some(Color::WHITE)` by default).
+    pub fn background(&mut self, color: Option<Color>) -> &mut Self {
+        self.background = color;
+        self
+    }
+
+    /// Renders this standalone `Axes3D` to an SVG document string of `(width_px, height_px)`.
+    pub fn finish(&self, width_px: f64, height_px: f64) -> String {
+        let mut canvas = Canvas::new(width_px, height_px);
+        canvas.set_background(self.background);
+        self.render_to(&mut canvas, Rect::new(0.0, 0.0, width_px, height_px));
+        canvas.finish()
+    }
+
+    /// Saves this standalone `Axes3D` directly to `path` at `(width_px, height_px)`.
+    pub fn save(&self, path: &Path, width_px: f64, height_px: f64) -> std::io::Result<()> {
+        let mut canvas = Canvas::new(width_px, height_px);
+        canvas.set_background(self.background);
+        self.render_to(&mut canvas, Rect::new(0.0, 0.0, width_px, height_px));
+        canvas.save(path)
+    }
+
     /// Renders this 3D panel into `rect` on `canvas`.
     pub fn render_to(&self, canvas: &mut Canvas, rect: Rect) {
         let title_band = if self.title.is_empty() { 0.0 } else { self.title_font_size * 1.5 };
@@ -610,17 +721,39 @@ impl Axes3D {
             );
         }
 
-        let inner = Rect::new(
-            rect.x + self.padding_px,
-            rect.y + title_band + self.padding_px,
-            (rect.width - 2.0 * self.padding_px).max(1.0),
-            (rect.height - title_band - 2.0 * self.padding_px).max(1.0),
-        );
-
         let Some(bounds) = self.resolved_bounds() else {
             return;
         };
-        let center = bounds.center();
+
+        let (left_pad, right_pad, bottom_pad) = if self.show_box {
+            let z_ticks = generate_ticks(bounds.zmin, bounds.zmax, Scale::Linear, &TickSpec::Count(4), 90.0, true);
+            let max_w = z_ticks
+                .major
+                .iter()
+                .map(|t| estimate_rich_width(&t.label, self.tick_font_size))
+                .fold(0.0_f64, f64::max);
+            let label_room = if self.axis_labels[2].is_empty() {
+                0.0
+            } else {
+                self.tick_font_size + 6.0
+            };
+            (
+                self.padding_px + max_w + 10.0 + label_room,
+                self.padding_px + 6.0,
+                self.padding_px + self.tick_font_size * 2.0,
+            )
+        } else {
+            (self.padding_px, self.padding_px, self.padding_px)
+        };
+
+        let inner = Rect::new(
+            rect.x + left_pad,
+            rect.y + title_band + self.padding_px,
+            (rect.width - left_pad - right_pad).max(1.0),
+            (rect.height - title_band - self.padding_px - bottom_pad).max(1.0),
+        );
+
+        let center = if self.box_aspect.is_some() { [0.0, 0.0, 0.0] } else { bounds.center() };
         let (right, up, view) = self.camera.basis();
 
         // Key light direction transformed from camera space into world space.
@@ -632,17 +765,22 @@ impl Axes3D {
         // Blinn-Phong half-vector between key light and orthographic viewer.
         let half_world = v3_normalize(v3_add(light_world, view));
 
-        // Compute projected 2D extent to establish isotropic data-to-pixel scale.
+        // Compute projected 2D extent to establish isotropic display-to-pixel scale.
         let (proj_cx, proj_cy, span_x, span_y) = self.projected_extent(bounds, center);
         let scale_base = (inner.width / span_x).min(inner.height / span_y);
         let scale = scale_base * self.camera.zoom;
         let cx_px = inner.x + 0.5 * inner.width;
         let cy_px = inner.y + 0.5 * inner.height;
 
+        let map_p = |p: [f64; 3]| -> [f64; 3] { map_point(p, bounds, self.box_aspect) };
         let to_px = |p: [f64; 3]| -> (Pt, f64) {
-            let (sx, sy, depth) = self.camera.project(p, center);
+            let (sx, sy, depth) = self.camera.project(map_p(p), center);
             ([cx_px + (sx - proj_cx) * scale, cy_px + (sy - proj_cy) * scale], depth)
         };
+
+        if self.show_box {
+            self.render_box(canvas, bounds, view, &to_px);
+        }
 
         // Collect all renderable primitives (surface facets + 3D curve segments) for depth sorting.
         let mut drawables: Vec<Drawable3D> = Vec::new();
@@ -650,6 +788,8 @@ impl Axes3D {
             if surf.nu < 2 || surf.nv < 2 {
                 continue;
             }
+            let (z_lo, z_hi) = if surf.colormap.is_some() { surf.resolved_z_range() } else { (0.0, 1.0) };
+            let z_span = z_hi - z_lo;
             for i in 0..(surf.nu - 1) {
                 for j in 0..(surf.nv - 1) {
                     let (Some(p00), Some(p10), Some(p11), Some(p01)) =
@@ -657,8 +797,12 @@ impl Axes3D {
                     else {
                         continue;
                     };
+                    let mp00 = map_p(p00);
+                    let mp10 = map_p(p10);
+                    let mp11 = map_p(p11);
+                    let mp01 = map_p(p01);
                     // Diagonal cross product works cleanly even when one edge collapses at a pole.
-                    let cross = v3_cross(v3_sub(p11, p00), v3_sub(p01, p10));
+                    let cross = v3_cross(v3_sub(mp11, mp00), v3_sub(mp01, mp10));
                     let area2 = v3_norm(cross);
                     if area2 < 1e-18 {
                         continue;
@@ -673,9 +817,21 @@ impl Axes3D {
 
                     let ndotl = v3_dot(normal, light_world).max(0.0);
                     let ndoth = v3_dot(normal, half_world).max(0.0);
-                    let intensity = (surf.ambient + surf.diffuse * ndotl) * back_factor;
-                    let spec = surf.specular * ndoth.powi(24) * back_factor;
-                    let shaded = shade_rgb(surf.color, intensity, spec);
+                    let (base_color, ambient, diffuse, specular) = if let Some(cmap) = &surf.colormap {
+                        let z_mid = 0.25 * (p00[2] + p10[2] + p11[2] + p01[2]);
+                        let t = if z_span > 1e-15 { (z_mid - z_lo) / z_span } else { 0.5 };
+                        let c = cmap.sample(t);
+                        if surf.shading_custom {
+                            (c, surf.ambient, surf.diffuse, surf.specular)
+                        } else {
+                            (c, 0.78, 0.26, 0.0)
+                        }
+                    } else {
+                        (surf.color, surf.ambient, surf.diffuse, surf.specular)
+                    };
+                    let intensity = (ambient + diffuse * ndotl) * back_factor;
+                    let spec = specular * ndoth.powi(24) * back_factor;
+                    let shaded = shade_rgb(base_color, intensity, spec);
 
                     let (q0, d0) = to_px(p00);
                     let (q1, d1) = to_px(p10);
@@ -705,15 +861,16 @@ impl Axes3D {
 
                     let depth = 0.25 * (d0 + d1 + d2 + d3);
                     let fill = if surf.wireframe { None } else { Some(shaded.fill_alpha(surf.alpha)) };
+                    // A colormapped wireframe takes its edge color from the facet so the gradient stays visible.
+                    let wire_color = if surf.wireframe && surf.colormap.is_some() {
+                        Some(base_color)
+                    } else {
+                        None
+                    };
                     let stroke = match surf.edge_mode {
-                        FacetEdgeMode::AutoSeam => {
-                            if surf.wireframe {
-                                Stroke::hairline().with_color(surf.color)
-                            } else {
-                                Stroke::hairline().with_color(shaded).with_width(SEAM_STROKE_PX).with_opacity(surf.alpha)
-                            }
-                        }
-                        FacetEdgeMode::Explicit { color, width } => Stroke::hairline().with_color(color).with_width(width),
+                        FacetEdgeMode::AutoSeam if surf.wireframe => Stroke::hairline().with_color(wire_color.unwrap_or(surf.color)),
+                        FacetEdgeMode::AutoSeam => Stroke::hairline().with_color(shaded).with_width(SEAM_STROKE_PX).with_opacity(surf.alpha),
+                        FacetEdgeMode::Explicit { color, width } => Stroke::hairline().with_color(wire_color.unwrap_or(color)).with_width(width),
                         FacetEdgeMode::None => Stroke::none(),
                     };
                     drawables.push(Drawable3D {
@@ -824,7 +981,8 @@ impl Axes3D {
 
         let mut acc = |p: [f64; 3]| {
             if p[0].is_finite() && p[1].is_finite() && p[2].is_finite() {
-                let (sx, sy, _) = self.camera.project(p, center);
+                let mp = map_point(p, bounds, self.box_aspect);
+                let (sx, sy, _) = self.camera.project(mp, center);
                 min_x = min_x.min(sx);
                 max_x = max_x.max(sx);
                 min_y = min_y.min(sy);
@@ -832,7 +990,7 @@ impl Axes3D {
             }
         };
 
-        if self.bounds.is_some() {
+        if self.bounds.is_some() || self.show_box {
             for corner in bounds.corners() {
                 acc(corner);
             }
@@ -864,6 +1022,164 @@ impl Axes3D {
         let span_y = (max_y - min_y).max(1e-9);
         (0.5 * (min_x + max_x), 0.5 * (min_y + max_y), span_x, span_y)
     }
+
+    fn render_box<F>(&self, canvas: &mut Canvas, bounds: Bounds3D, view: [f64; 3], to_px: &F)
+    where
+        F: Fn([f64; 3]) -> (Pt, f64),
+    {
+        let (xb, xf) = if view[0] >= 0.0 {
+            (bounds.xmin, bounds.xmax)
+        } else {
+            (bounds.xmax, bounds.xmin)
+        };
+        let (yb, yf) = if view[1] >= 0.0 {
+            (bounds.ymin, bounds.ymax)
+        } else {
+            (bounds.ymax, bounds.ymin)
+        };
+        let zb = if view[2] >= 0.0 { bounds.zmin } else { bounds.zmax };
+
+        let pane_fill = Some(Fill::solid(Color::new(0xf7, 0xf7, 0xf7)));
+        let pane_edge = Stroke::hairline().with_color(Color::new(0xc8, 0xc8, 0xc8)).with_width(0.55);
+        let grid_stroke = Stroke::hairline().with_color(Color::new(0xdc, 0xdc, 0xdc)).with_width(0.5);
+        let axis_stroke = Stroke::hairline().with_color(Color::new(0x44, 0x44, 0x44)).with_width(0.75);
+
+        let quad = |pts: [[f64; 3]; 4]| -> [Pt; 4] { [to_px(pts[0]).0, to_px(pts[1]).0, to_px(pts[2]).0, to_px(pts[3]).0] };
+
+        // Three back-facing panes (floor/ceiling, back-X, back-Y).
+        canvas.polygon(
+            &quad([
+                [bounds.xmin, bounds.ymin, zb],
+                [bounds.xmax, bounds.ymin, zb],
+                [bounds.xmax, bounds.ymax, zb],
+                [bounds.xmin, bounds.ymax, zb],
+            ]),
+            &pane_edge,
+            pane_fill,
+        );
+        canvas.polygon(
+            &quad([
+                [xb, bounds.ymin, bounds.zmin],
+                [xb, bounds.ymax, bounds.zmin],
+                [xb, bounds.ymax, bounds.zmax],
+                [xb, bounds.ymin, bounds.zmax],
+            ]),
+            &pane_edge,
+            pane_fill,
+        );
+        canvas.polygon(
+            &quad([
+                [bounds.xmin, yb, bounds.zmin],
+                [bounds.xmax, yb, bounds.zmin],
+                [bounds.xmax, yb, bounds.zmax],
+                [bounds.xmin, yb, bounds.zmax],
+            ]),
+            &pane_edge,
+            pane_fill,
+        );
+
+        // Grid lines on the three back panes at nice tick intervals.
+        let xt = generate_ticks(bounds.xmin, bounds.xmax, Scale::Linear, &TickSpec::Count(4), 100.0, false);
+        let yt = generate_ticks(bounds.ymin, bounds.ymax, Scale::Linear, &TickSpec::Count(4), 100.0, false);
+        let zt = generate_ticks(bounds.zmin, bounds.zmax, Scale::Linear, &TickSpec::Count(4), 90.0, true);
+
+        for t in &xt.major {
+            canvas.line(to_px([t.value, bounds.ymin, zb]).0, to_px([t.value, bounds.ymax, zb]).0, &grid_stroke);
+            canvas.line(to_px([t.value, yb, bounds.zmin]).0, to_px([t.value, yb, bounds.zmax]).0, &grid_stroke);
+        }
+        for t in &yt.major {
+            canvas.line(to_px([bounds.xmin, t.value, zb]).0, to_px([bounds.xmax, t.value, zb]).0, &grid_stroke);
+            canvas.line(to_px([xb, t.value, bounds.zmin]).0, to_px([xb, t.value, bounds.zmax]).0, &grid_stroke);
+        }
+        for t in &zt.major {
+            canvas.line(to_px([xb, bounds.ymin, t.value]).0, to_px([xb, bounds.ymax, t.value]).0, &grid_stroke);
+            canvas.line(to_px([bounds.xmin, yb, t.value]).0, to_px([bounds.xmax, yb, t.value]).0, &grid_stroke);
+        }
+
+        // Front-bottom X and Y axis edges + outward-offset labels.
+        let x0 = to_px([bounds.xmin, yf, zb]).0;
+        let x1 = to_px([bounds.xmax, yf, zb]).0;
+        let y0 = to_px([xf, bounds.ymin, zb]).0;
+        let y1 = to_px([xf, bounds.ymax, zb]).0;
+        canvas.line(x0, x1, &axis_stroke);
+        canvas.line(y0, y1, &axis_stroke);
+
+        let floor_center = to_px([0.5 * (bounds.xmin + bounds.xmax), 0.5 * (bounds.ymin + bounds.ymax), zb]).0;
+        let place_axis_label = |canvas: &mut Canvas, a: Pt, b: Pt, label: &str| {
+            if label.is_empty() {
+                return;
+            }
+            let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+            let dx = mid[0] - floor_center[0];
+            let dy = mid[1] - floor_center[1];
+            let norm = (dx * dx + dy * dy).sqrt();
+            let offset = self.tick_font_size * 1.45;
+            let pos = if norm > 1e-6 {
+                [mid[0] + dx / norm * offset, mid[1] + dy / norm * offset + 0.28 * self.tick_font_size]
+            } else {
+                [mid[0], mid[1] + offset]
+            };
+            canvas.rich_text(label, pos, self.tick_font_size + 0.5, Anchor::MiddleBaseline, Color::BLACK);
+        };
+        place_axis_label(canvas, x0, x1, &self.axis_labels[0]);
+        place_axis_label(canvas, y0, y1, &self.axis_labels[1]);
+
+        // Leftmost vertical box edge carries the Z axis spine and tick labels.
+        let z_edge_a_bot = to_px([xb, yf, bounds.zmin]).0;
+        let z_edge_b_bot = to_px([xf, yb, bounds.zmin]).0;
+        let (zx, zy) = if z_edge_a_bot[0] <= z_edge_b_bot[0] { (xb, yf) } else { (xf, yb) };
+        canvas.line(to_px([zx, zy, bounds.zmin]).0, to_px([zx, zy, bounds.zmax]).0, &axis_stroke);
+        for t in &zt.major {
+            let p = to_px([zx, zy, t.value]).0;
+            canvas.line([p[0] - 3.0, p[1]], p, &axis_stroke);
+            canvas.rich_text(
+                &t.label,
+                [p[0] - 5.0, p[1] + 0.32 * self.tick_font_size],
+                self.tick_font_size,
+                Anchor::EndBaseline,
+                Color::BLACK,
+            );
+        }
+
+        // Rotated Z axis label, left of the tick-label column and centered on the spine.
+        let z_label = &self.axis_labels[2];
+        if !z_label.is_empty() {
+            let spine_bot = to_px([zx, zy, bounds.zmin]).0;
+            let spine_top = to_px([zx, zy, bounds.zmax]).0;
+            let widest_tick = zt
+                .major
+                .iter()
+                .map(|t| estimate_rich_width(&t.label, self.tick_font_size))
+                .fold(0.0_f64, f64::max);
+            canvas.rich_text_rotated(
+                z_label,
+                [spine_bot[0] - 5.0 - widest_tick - 4.0, 0.5 * (spine_bot[1] + spine_top[1])],
+                -90.0,
+                self.tick_font_size + 0.5,
+                Anchor::MiddleBaseline,
+                Color::BLACK,
+            );
+        }
+    }
+}
+
+fn map_point(p: [f64; 3], bounds: Bounds3D, box_aspect: Option<[f64; 3]>) -> [f64; 3] {
+    let Some(aspect) = box_aspect else {
+        return p;
+    };
+    let map_axis = |v: f64, lo: f64, hi: f64, span: f64| -> f64 {
+        let d = hi - lo;
+        if d > 1e-15 {
+            ((v - lo) / d - 0.5) * span
+        } else {
+            0.0
+        }
+    };
+    [
+        map_axis(p[0], bounds.xmin, bounds.xmax, aspect[0]),
+        map_axis(p[1], bounds.ymin, bounds.ymax, aspect[1]),
+        map_axis(p[2], bounds.zmin, bounds.zmax, aspect[2]),
+    ]
 }
 
 struct Drawable3D {
@@ -1150,5 +1466,151 @@ mod tests {
         let mut canvas = Canvas::new(160.0, 160.0);
         ax_deg.render_to(&mut canvas, Rect::new(0.0, 0.0, 160.0, 160.0));
         assert!(canvas.finish().contains("<polygon"));
+    }
+
+    #[test]
+    fn surface3d_colormap_box_and_aspect_work() {
+        let n = 8;
+        let mut x = vec![vec![0.0; n]; n];
+        let mut y = vec![vec![0.0; n]; n];
+        let mut z = vec![vec![0.0; n]; n];
+        for i in 0..n {
+            let xi = i as f64 / (n - 1) as f64;
+            for j in 0..n {
+                let yj = j as f64 / (n - 1) as f64;
+                x[i][j] = xi;
+                y[i][j] = yj;
+                z[i][j] = 10.0 * (-(xi - 0.5).powi(2) - (yj - 0.5).powi(2)).exp();
+            }
+        }
+        let mut ax = Axes3D::new();
+        ax.surface(&x, &y, &z)
+            .colormap(Colormap::Terrain)
+            .z_range(0.0, 10.0)
+            .edge_color(Color::BLACK)
+            .edge_width(0.3);
+        ax.box_aspect([1.0, 1.0, 0.75])
+            .show_box(true)
+            .labels("$x$", "$y$", "$z$")
+            .tick_font_size(8.0)
+            .camera(30.0, 210.0)
+            .title("Terrain surface");
+        let svg = ax.finish(320.0, 280.0);
+        assert!(svg.contains("<rect x=\"0\" y=\"0\" width=\"320\" height=\"280\" stroke=\"none\" fill=\"#ffffff\""));
+        assert!(svg.contains("<polygon"));
+        assert!(svg.contains("Terrain surface"));
+
+        ax.background(None);
+        let svg_transparent = ax.finish(320.0, 280.0);
+        assert!(!svg_transparent.contains("fill=\"#ffffff\""));
+
+        // Exercise opposite camera octants, auto z_range, custom shading with colormap, flat z, empty labels, and save().
+        let mut ax2 = Axes3D::new();
+        let flat_z = vec![vec![2.0; n]; n];
+        ax2.surface(&x, &y, &flat_z).colormap(Colormap::Viridis).shading(0.4, 0.5, 0.1);
+        ax2.box_aspect([1.0, 1.0, 0.8]).show_box(true).labels("", "", "").camera(-25.0, 40.0);
+        let path = std::env::temp_dir().join(format!("figsvg-axes3d-save-{}.svg", std::process::id()));
+        ax2.save(&path, 240.0, 200.0).expect("save Axes3D");
+        let saved = std::fs::read_to_string(&path).expect("read Axes3D svg");
+        let _ = std::fs::remove_file(&path);
+        assert!(saved.contains("<polygon"));
+
+        // Reversed z_range auto-swaps, and empty surface z_range falls back cleanly.
+        let mut s_rev = Surface3D::new(&x, &y, &z);
+        s_rev.z_range(10.0, 0.0);
+        assert_eq!(s_rev.resolved_z_range(), (0.0, 10.0));
+        let s_empty = Surface3D::new(&[], &[], &[]);
+        assert_eq!(s_empty.resolved_z_range(), (0.0, 1.0));
+    }
+
+    #[test]
+    fn surface3d_box_draws_rotated_z_label() {
+        let n = 6;
+        let mut x = vec![vec![0.0; n]; n];
+        let mut y = vec![vec![0.0; n]; n];
+        let mut z = vec![vec![0.0; n]; n];
+        for i in 0..n {
+            let xi = i as f64 / (n - 1) as f64;
+            for j in 0..n {
+                let yj = j as f64 / (n - 1) as f64;
+                x[i][j] = xi;
+                y[i][j] = yj;
+                z[i][j] = xi * xi + yj * yj;
+            }
+        }
+
+        let mut ax = Axes3D::new();
+        ax.surface(&x, &y, &z);
+        ax.show_box(true).labels("x", "y", "Zed");
+        let svg = ax.finish(320.0, 280.0);
+        assert!(svg.contains("Zed"));
+        assert!(svg.contains("rotate(-90"));
+
+        ax.labels("x", "y", "");
+        let svg_empty = ax.finish(320.0, 280.0);
+        assert!(!svg_empty.contains("rotate(-90"));
+    }
+
+    fn polygon_tags(svg: &str) -> Vec<&str> {
+        let mut tags = Vec::new();
+        let mut rest = svg;
+        while let Some(start) = rest.find("<polygon") {
+            let tag = &rest[start..];
+            let end = tag.find("/>").map_or(tag.len(), |k| k + 2);
+            tags.push(&tag[..end]);
+            rest = &tag[end..];
+        }
+        tags
+    }
+
+    fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let key = format!(" {name}=\"");
+        let start = tag.find(&key)? + key.len();
+        let end = tag[start..].find('"')? + start;
+        Some(&tag[start..end])
+    }
+
+    #[test]
+    fn surface3d_wireframe_follows_colormap_and_keeps_uniform_strokes() {
+        let n = 8;
+        let mut x = vec![vec![0.0; n]; n];
+        let mut y = vec![vec![0.0; n]; n];
+        let mut z = vec![vec![0.0; n]; n];
+        for i in 0..n {
+            let xi = i as f64 / (n - 1) as f64;
+            for j in 0..n {
+                let yj = j as f64 / (n - 1) as f64;
+                x[i][j] = xi;
+                y[i][j] = yj;
+                z[i][j] = 10.0 * (-(xi - 0.5).powi(2) - (yj - 0.5).powi(2)).exp();
+            }
+        }
+
+        let mut ax = Axes3D::new();
+        ax.surface(&x, &y, &z).colormap(Colormap::Terrain).z_range(0.0, 10.0).wireframe(true);
+        let svg = ax.finish(320.0, 280.0);
+        let tags = polygon_tags(&svg);
+        assert!(!tags.is_empty());
+        let mut colors: Vec<&str> = tags.iter().filter_map(|tag| attr(tag, "stroke")).collect();
+        colors.sort_unstable();
+        colors.dedup();
+        assert!(
+            colors.len() >= 2,
+            "colormapped wireframe must use at least two stroke colors, got {colors:?}"
+        );
+        assert!(
+            !colors.contains(&"#2f6f9f"),
+            "colormapped wireframe must not use the uniform surface color: {colors:?}"
+        );
+
+        let mut ax_uniform = Axes3D::new();
+        ax_uniform.surface(&x, &y, &z).color(Color::BLACK).wireframe(true).edge_width(0.3);
+        let svg_uniform = ax_uniform.finish(320.0, 280.0);
+        let tags_uniform = polygon_tags(&svg_uniform);
+        assert!(!tags_uniform.is_empty());
+        for tag in tags_uniform {
+            assert_eq!(attr(tag, "stroke"), Some("#000000"));
+            assert_eq!(attr(tag, "stroke-width"), Some("0.3"));
+        }
     }
 }

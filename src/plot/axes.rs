@@ -408,6 +408,7 @@ pub struct Axes {
     origin_y_bounds: Option<(f64, f64)>,
     hide_axes: bool,
     inward_ticks: bool,
+    background: Option<Color>,
     plot_background: Option<Color>,
     tick_font_size: f64,
     tick_font_size_x: Option<f64>,
@@ -484,6 +485,7 @@ impl Axes {
             origin_y_bounds: None,
             hide_axes: false,
             inward_ticks: false,
+            background: Some(Color::WHITE),
             plot_background: None,
             tick_font_size: TICK_PX,
             tick_font_size_x: None,
@@ -1121,6 +1123,12 @@ impl Axes {
         self
     }
 
+    /// Sets an optional opaque page background color when rendered standalone (`Some(Color::WHITE)` by default; pass `None` for transparent).
+    pub fn background(&mut self, color: Option<Color>) -> &mut Self {
+        self.background = color;
+        self
+    }
+
     /// Sets an optional background fill inside the plot box.
     pub fn plot_background(&mut self, color: Option<Color>) -> &mut Self {
         self.plot_background = color;
@@ -1599,6 +1607,7 @@ impl Axes {
     /// Renders this standalone `Axes` to an SVG document string of `(width_px, height_px)`.
     pub fn finish(&self, width_px: f64, height_px: f64) -> String {
         let mut canvas = Canvas::new(width_px, height_px);
+        canvas.set_background(self.background);
         self.render_to(&mut canvas, Rect::new(0.0, 0.0, width_px, height_px));
         canvas.finish()
     }
@@ -1606,6 +1615,7 @@ impl Axes {
     /// Saves this standalone `Axes` directly to `path` at `(width_px, height_px)`.
     pub fn save(&self, path: &Path, width_px: f64, height_px: f64) -> std::io::Result<()> {
         let mut canvas = Canvas::new(width_px, height_px);
+        canvas.set_background(self.background);
         self.render_to(&mut canvas, Rect::new(0.0, 0.0, width_px, height_px));
         canvas.save(path)
     }
@@ -3242,6 +3252,11 @@ mod tests {
         ax2.plot(&[0.0, 1.0], &[0.0, 1.0]);
         let pr = ax2.resolve_plot_rect(Rect::new(0.0, 0.0, 300.0, 200.0)).expect("valid rect");
         assert!(pr.width > 100.0 && pr.height > 100.0);
+        let mut ax = Axes::new();
+        ax.background(None);
+        assert!(!ax.finish(120.0, 80.0).contains("fill=\"#ffffff\""));
+        ax.background(Some(Color::WHITE));
+        assert!(ax.finish(120.0, 80.0).contains("fill=\"#ffffff\""));
     }
 
     #[test]

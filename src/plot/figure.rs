@@ -81,7 +81,7 @@ impl Figure {
             h_gap_px: 10.0,
             v_gap_px: 10.0,
             padding_px: 6.0,
-            background: None,
+            background: Some(Color::WHITE),
             overlays: Vec::new(),
         }
     }
@@ -275,7 +275,7 @@ impl Figure {
         self
     }
 
-    /// Sets an optional opaque page background color (transparent by default).
+    /// Sets an optional opaque page background color (`Some(Color::WHITE)` by default; pass `None` for transparent).
     pub fn background(&mut self, color: Option<Color>) -> &mut Self {
         self.background = color;
         self
@@ -292,9 +292,7 @@ impl Figure {
 
     /// Renders all panels, super-title, panel letters, shared colorbar, and overlays into `canvas`.
     pub fn render_to(&self, canvas: &mut Canvas) {
-        if let Some(bg) = self.background {
-            canvas.set_background(Some(bg));
-        }
+        canvas.set_background(self.background);
         let title_size = self.title_font_size;
         let title_band = if self.title.is_empty() { 0.0 } else { title_size * 1.6 };
         if !self.title.is_empty() {

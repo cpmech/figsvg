@@ -4,6 +4,7 @@
 use std::f64::consts::PI;
 use std::path::Path;
 
+use figsvg::plot::Colormap;
 use figsvg::{Color, Figure, LineStyle, PLUM, STEEL_BLUE, TERRACOTTA};
 
 fn principal(pc: f64, q: f64, theta: f64) -> [f64; 3] {
@@ -53,13 +54,30 @@ fn build_cone(nu: usize, nv: usize) -> (Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<Vec<f6
     (x, y, z)
 }
 
+fn build_height_field(n: usize) -> (Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<Vec<f64>>) {
+    let mut x = vec![vec![0.0; n]; n];
+    let mut y = vec![vec![0.0; n]; n];
+    let mut z = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let xi = i as f64 / (n - 1) as f64;
+            let yj = j as f64 / (n - 1) as f64;
+            x[i][j] = xi;
+            y[i][j] = yj;
+            z[i][j] = 10.0 * (-((xi - 0.5).powi(2) + (yj - 0.5).powi(2))).exp();
+        }
+    }
+    (x, y, z)
+}
+
 fn main() {
     let (xm, ym, zm) = build_egg(30, 44, |_| 1.25);
     let (xs, ys, zs) = build_egg(30, 44, |th| 1.25 * (1.0 - 0.16 * (3.0 * th).cos()));
     let (xc, yc, zc) = build_cone(30, 48);
+    let (xh, yh, zh) = build_height_field(25);
 
-    let mut fig = Figure::new(660.0, 240.0);
-    fig.grid(1, 3).gaps(8.0, 8.0).panel_letters(true);
+    let mut fig = Figure::new(660.0, 480.0);
+    fig.grid(2, 2).gaps(8.0, 8.0).panel_letters(true);
 
     {
         let ax = fig.axes_3d(0, 0);
@@ -86,11 +104,21 @@ fn main() {
     }
 
     {
-        let ax = fig.axes_3d(0, 2);
+        let ax = fig.axes_3d(1, 0);
         ax.surface(&xc, &yc, &zc).color(PLUM);
         ax.triad([1.1, -1.7, -1.7], 0.9)
             .labels(r"$\hat{\sigma}_1$", r"$\hat{\sigma}_2$", r"$\hat{\sigma}_3$");
         ax.camera(18.0, -58.0).title("Open rounded cone");
+    }
+
+    {
+        let ax = fig.axes_3d(1, 1);
+        ax.surface(&xh, &yh, &zh).colormap(Colormap::Terrain).z_range(0.0, 10.0);
+        ax.box_aspect([1.0, 1.0, 0.9]);
+        ax.show_box(true);
+        ax.labels("$x$", "$y$", "$z$");
+        ax.tick_font_size(7.5);
+        ax.camera(30.0, 210.0).title("Height map + box");
     }
 
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/surface3d-sheet.svg");

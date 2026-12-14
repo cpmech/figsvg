@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-14
+
+### Changed
+
+- Opaque white page background (`Some(Color::WHITE)`) is now the default across `Canvas`, `Figure`,
+  `Axes`, and `Axes3D` (pass `None` to `set_background` / `background` for a transparent SVG).
+
+### Added
+
+- `Axes::background(Option<Color>)` and `Axes3D::{background, finish, save}` for standalone page
+  background control.
+- `Surface3D::colormap(Colormap)` and `Surface3D::z_range(zmin, zmax)` for height-mapped 3D
+  surfaces.
+- `Axes3D::{box_aspect, show_box, labels, tick_font_size}` for normalized 3D display proportions
+  and optional back-wall bounding boxes with grid lines, axis labels, and `z` ticks.
+- `figsvg plot --bg` accepts `none` and `transparent` to emit a transparent page; the unset default
+  is now white.
+
 ## [2.2.0] - 2026-12-12
 
 ### Added

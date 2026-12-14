@@ -6,6 +6,7 @@
   <clipPath id="clip3"><rect x="16.5" y="356.575" width="396" height="246.925" /></clipPath>
   <clipPath id="clip4"><rect x="443.5" y="356.575" width="396" height="246.925" /></clipPath>
 </defs>
+<rect x="0" y="0" width="860" height="620" stroke="none" fill="#ffffff" />
 <text x="430" y="23.7" font-family="Libertinus Serif" font-size="13" fill="#000000" text-anchor="middle" dominant-baseline="auto">Convergence Slopes, Insets, 2D Meshes, and Flowcharts</text>
 <line x1="100.019" y1="61.975" x2="100.019" y2="269.605" stroke="#dcdcdc" stroke-width="0.55" stroke-linecap="round" stroke-linejoin="round" fill="none" />
 <line x1="183.764" y1="61.975" x2="183.764" y2="269.605" stroke="#dcdcdc" stroke-width="0.55" stroke-linecap="round" stroke-linejoin="round" fill="none" />

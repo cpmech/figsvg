@@ -1,7 +1,8 @@
 //! A deterministic SVG canvas: page setup, primitives, paths, markers, text, groups, and file output.
 //!
-//! The canvas emits a standalone SVG document with no background rectangle by default, so the
-//! page is transparent unless [`Canvas::set_background`] is called. Presentation attributes are
+//! The canvas emits a standalone SVG document with an opaque white background rectangle by
+//! default (`Some(Color::WHITE)`), which can be changed or cleared to transparent via
+//! [`Canvas::set_background`]. Presentation attributes are
 //! written on every element rather than inherited from the root, which keeps each fragment
 //! self-contained.
 //!
@@ -255,7 +256,7 @@ impl PathBuilder {
     }
 }
 
-/// A transparent SVG page that accumulates drawing commands.
+/// An SVG page that accumulates drawing commands (opaque white background by default).
 ///
 /// Elements are stored in insertion order, so two canvases built from the same commands
 /// produce byte-identical documents. Extra `end_group` calls are ignored; groups left open
@@ -270,14 +271,15 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    /// Creates a transparent page of the given size with view box `0 0 width height`.
+    /// Creates an SVG page of the given size with view box `0 0 width height` and an opaque white background.
     ///
-    /// Non-finite or negative sizes are clamped to zero.
+    /// Non-finite or negative sizes are clamped to zero. Call [`Canvas::set_background`] with
+    /// `None` for a transparent background.
     pub fn new(width_px: f64, height_px: f64) -> Self {
         Self {
             width_px: page_dimension(width_px),
             height_px: page_dimension(height_px),
-            background: None,
+            background: Some(Color::WHITE),
             parts: Vec::new(),
             clips: Vec::new(),
             group_depth: 0,
@@ -296,7 +298,8 @@ impl Canvas {
 
     /// Sets an optional opaque page background color painted behind all elements.
     ///
-    /// By default the page is transparent (`None`).
+    /// By default the page has a solid white background (`Some(Color::WHITE)`). Pass `None` for a
+    /// transparent background.
     pub fn set_background(&mut self, color: Option<Color>) -> &mut Self {
         self.background = color;
         self
@@ -883,8 +886,11 @@ mod tests {
 
     const HEADER: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 50\" width=\"100\" height=\"50\">\n";
 
+    const BG: &str = "<rect x=\"0\" y=\"0\" width=\"100\" height=\"50\" stroke=\"none\" fill=\"#ffffff\" />\n";
+
     fn svg_with(parts: &[&str]) -> String {
         let mut out = String::from(HEADER);
+        out.push_str(BG);
         for part in parts {
             out.push_str(part);
             out.push('\n');
@@ -902,6 +908,7 @@ mod tests {
             out.push('\n');
         }
         out.push_str("</defs>\n");
+        out.push_str(BG);
         for part in parts {
             out.push_str(part);
             out.push('\n');
@@ -993,6 +1000,9 @@ mod tests {
         assert!(svg.contains("<rect x=\"0\" y=\"0\" width=\"100\" height=\"50\" stroke=\"none\" fill=\"#ffffff\" />"));
         assert!(svg.contains("a &amp; b &lt; c &gt; d &quot; e &apos; f"));
         assert!(svg.contains("rotate(-90 10 25)"));
+        let mut clear = Canvas::new(100.0, 50.0);
+        clear.set_background(None);
+        assert!(!clear.finish().contains("fill=\"#ffffff\""));
     }
 
     #[test]

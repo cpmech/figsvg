@@ -5,6 +5,7 @@
   <clipPath id="clip2"><rect x="72.267" y="330.575" width="316.774" height="177.63" /></clipPath>
   <clipPath id="clip3"><rect x="469.817" y="330.575" width="328.643" height="177.63" /></clipPath>
 </defs>
+<rect x="0" y="0" width="820" height="560" stroke="none" fill="#ffffff" />
 <text x="410" y="23.7" font-family="Libertinus Serif" font-size="13" fill="#000000" text-anchor="middle" dominant-baseline="auto">Bar Charts and Histograms</text>
 <line x1="96.355" y1="61.975" x2="96.355" y2="258.05" stroke="#dcdcdc" stroke-width="0.55" stroke-linecap="round" stroke-linejoin="round" fill="none" />
 <line x1="178.446" y1="61.975" x2="178.446" y2="258.05" stroke="#dcdcdc" stroke-width="0.55" stroke-linecap="round" stroke-linejoin="round" fill="none" />

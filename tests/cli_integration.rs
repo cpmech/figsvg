@@ -220,6 +220,23 @@ fn cli_help_plot_flags_and_error_cases() {
     let svg = String::from_utf8(out.stdout).expect("utf8");
     assert!(svg.starts_with("<svg ") && svg.contains("Convergence") && svg.contains("#ffffff"));
 
+    // The unset default page is white; `--bg none` and `--bg transparent` clear it.
+    let default_bg = figsvg_bin()
+        .args(["plot", csv_path.to_str().expect("path"), "--x", "h", "--y", "err"])
+        .output()
+        .expect("run figsvg plot default bg");
+    assert!(default_bg.status.success(), "stderr: {}", String::from_utf8_lossy(&default_bg.stderr));
+    assert!(String::from_utf8_lossy(&default_bg.stdout).contains("fill=\"#ffffff\""));
+
+    for mode in ["none", "transparent"] {
+        let clear_bg = figsvg_bin()
+            .args(["plot", csv_path.to_str().expect("path"), "--x", "h", "--y", "err", "--bg", mode])
+            .output()
+            .expect("run figsvg plot clear bg");
+        assert!(clear_bg.status.success(), "stderr: {}", String::from_utf8_lossy(&clear_bg.stderr));
+        assert!(!String::from_utf8_lossy(&clear_bg.stdout).contains("fill=\"#ffffff\""));
+    }
+
     // Auto-ylabel (single y) and auto-legend (multi y) without --ylabel / --legend.
     let csv_multi = dir.join("multi.csv");
     std::fs::write(&csv_multi, "t,a,b\n0,1,2\n1,3,4\n").expect("write multi csv");

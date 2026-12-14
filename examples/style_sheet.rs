@@ -1,7 +1,7 @@
 //! Generates `assets/style-sheet.svg`, the visual reference sheet for the frozen style.
 //!
 //! Run with `cargo run --example style_sheet`. The sheet is 370 by 330 pixels with no
-//! title, no frame, and a transparent background. It shows the three line weights with
+//! title, no frame, and a white background. It shows the three line weights with
 //! their sizes, a symmetry line, a load arrow, a fixed support, a roller support, a
 //! horizontal and a vertical dimension with plain labels, a quarter-ring polygon, a
 //! circle marker, a curve sample, and one row of the five palette swatches with their

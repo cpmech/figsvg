@@ -1,7 +1,7 @@
 //! The frozen style table, publication color palette, strokes, fills, and plot markers.
 //!
 //! All dimensions are page pixels; at native size one pixel is 0.75 pt. Ink is black,
-//! the page is transparent by default, and fills are either absent or a solid/translucent
+//! the page is white by default, and fills are either absent or a solid/translucent
 //! color from the palette.
 
 /// A static error message returned across the crate.

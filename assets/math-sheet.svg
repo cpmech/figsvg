@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 618" width="620" height="618">
+<rect x="0" y="0" width="620" height="618" stroke="none" fill="#ffffff" />
 <text x="28" y="34" font-family="Libertinus Serif" font-size="15" fill="#000000" text-anchor="start" dominant-baseline="auto">Math labels</text>
 <text x="28" y="54" font-family="Libertinus Serif" font-size="9" fill="#000000" text-anchor="start" dominant-baseline="auto">The figsvg::math subset, one row per construct</text>
 <text x="28" y="80" font-family="Libertinus Serif" font-size="8" fill="#000000" text-anchor="start" dominant-baseline="auto">source</text>
