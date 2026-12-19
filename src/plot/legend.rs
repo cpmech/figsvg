@@ -109,6 +109,8 @@ pub struct LegendEntry {
 pub struct Legend {
     pub(crate) pos: LegendPos,
     pub(crate) num_col: usize,
+    pub(crate) num_row: usize,
+    pub(crate) col_gap: f64,
     pub(crate) frame: bool,
     pub(crate) font_size: f64,
     pub(crate) handle_len: f64,
@@ -129,6 +131,8 @@ impl Legend {
         Self {
             pos: LegendPos::Best,
             num_col: 0,
+            num_row: 0,
+            col_gap: 12.0,
             frame: true,
             font_size: TICK_PX,
             handle_len: 18.0,
@@ -147,6 +151,30 @@ impl Legend {
     /// Sets the number of columns (`0` = automatic).
     pub fn num_col(&mut self, cols: usize) -> &mut Self {
         self.num_col = cols;
+        self
+    }
+
+    /// Sets the target number of rows (`0` = automatic; derives columns when `num_col == 0`).
+    pub fn num_row(&mut self, rows: usize) -> &mut Self {
+        self.num_row = rows;
+        self
+    }
+
+    /// Sets a grid pattern of `(rows, cols)` for legend entries (for example `2 x 3`, `2 x 4`, or `3 x 3`).
+    ///
+    /// When `cols > 0`, entries wrap row-by-row across `cols` columns (clamped to the entry count).
+    /// When `cols == 0` and `rows > 0`, the column count is computed as `ceil(entries / rows)`.
+    pub fn grid(&mut self, rows: usize, cols: usize) -> &mut Self {
+        self.num_row = rows;
+        self.num_col = cols;
+        self
+    }
+
+    /// Sets the horizontal gap in pixels between legend columns (default `12.0`).
+    pub fn col_gap(&mut self, gap_px: f64) -> &mut Self {
+        if gap_px.is_finite() && gap_px >= 0.0 {
+            self.col_gap = gap_px;
+        }
         self
     }
 
@@ -195,7 +223,7 @@ impl Legend {
         let pad_x = 7.5;
         let pad_y = (self.font_size * 0.58).clamp(3.5, 5.5);
         let handle_gap = 5.5;
-        let col_gap = 12.0;
+        let col_gap = self.col_gap;
         let row_h = (self.font_size * 1.45).max(9.0);
 
         let item_widths: Vec<f64> = entries
@@ -207,6 +235,8 @@ impl Legend {
             1
         } else if self.num_col > 0 {
             self.num_col.min(entries.len())
+        } else if self.num_row > 0 {
+            entries.len().div_ceil(self.num_row).min(entries.len()).max(1)
         } else if matches!(self.pos, LegendPos::OutsideTop | LegendPos::OutsideBottom) {
             // Fit as many entries per row as cleanly fit within `max_width_px`.
             let max_item = item_widths.iter().copied().fold(0.0_f64, f64::max);
@@ -260,9 +290,15 @@ impl Legend {
         if entries.is_empty() {
             return;
         }
-        let max_w = if self.pos.is_outside() { page_rect.width } else { plot_rect.width };
+        let max_w = if matches!(self.pos, LegendPos::OutsideTop | LegendPos::OutsideBottom) {
+            (page_rect.width - 8.0).max(80.0)
+        } else if self.pos.is_outside() {
+            page_rect.width
+        } else {
+            plot_rect.width
+        };
         let layout = self.layout(entries, max_w);
-        let rect = self.place_rect(&layout, plot_rect, occupied_points, outside_anchor_y);
+        let rect = self.place_rect(&layout, plot_rect, page_rect, occupied_points, outside_anchor_y);
 
         if self.frame {
             canvas.rounded_rect(rect.x, rect.y, rect.width, rect.height, 2.5, &self.border, Some(self.background));
@@ -313,8 +349,13 @@ impl Legend {
         }
     }
 
-    fn place_rect(&self, layout: &LegendLayout, plot_rect: Rect, occupied_points: &[Pt], outside_anchor_y: f64) -> Rect {
+    fn place_rect(&self, layout: &LegendLayout, plot_rect: Rect, page_rect: Rect, occupied_points: &[Pt], outside_anchor_y: f64) -> Rect {
         let inset = 6.0;
+        let clamp_outside_x = |centered_x: f64| -> f64 {
+            let min_x = page_rect.left() + 4.0;
+            let max_x = (page_rect.right() - 4.0 - layout.width).max(min_x);
+            centered_x.clamp(min_x, max_x)
+        };
         let candidate = |pos: LegendPos| -> Rect {
             match pos {
                 LegendPos::UpperRight | LegendPos::Best => Rect::new(
@@ -377,8 +418,18 @@ impl Legend {
                     };
                     Rect::new(x, y, layout.width, layout.height)
                 }
-                LegendPos::OutsideTop => Rect::new(plot_rect.center()[0] - layout.width * 0.5, outside_anchor_y, layout.width, layout.height),
-                LegendPos::OutsideBottom => Rect::new(plot_rect.center()[0] - layout.width * 0.5, outside_anchor_y, layout.width, layout.height),
+                LegendPos::OutsideTop => Rect::new(
+                    clamp_outside_x(plot_rect.center()[0] - layout.width * 0.5),
+                    outside_anchor_y,
+                    layout.width,
+                    layout.height,
+                ),
+                LegendPos::OutsideBottom => Rect::new(
+                    clamp_outside_x(plot_rect.center()[0] - layout.width * 0.5),
+                    outside_anchor_y,
+                    layout.width,
+                    layout.height,
+                ),
                 LegendPos::OutsideRight => Rect::new(plot_rect.right() + 8.0, plot_rect.top(), layout.width, layout.height),
             }
         };
@@ -456,7 +507,7 @@ mod tests {
         // Crowd the upper-right corner so Best picks UpperLeft.
         let occupied: Vec<Pt> = (0..20).map(|i| [230.0 + i as f64 * 2.0, 30.0 + i as f64]).collect();
         let layout = legend.layout(&entries, plot_rect.width);
-        let rect = legend.place_rect(&layout, plot_rect, &occupied, 0.0);
+        let rect = legend.place_rect(&layout, plot_rect, plot_rect, &occupied, 0.0);
         assert!(rect.x < plot_rect.center()[0], "expected UpperLeft, got {rect:?}");
         assert!(rect.y < plot_rect.center()[1], "expected UpperLeft, got {rect:?}");
     }
@@ -493,7 +544,7 @@ mod tests {
             }
         }
         let lay = def.layout(&entries, plot_rect.width);
-        let placed = def.place_rect(&lay, plot_rect, &occupied, 0.0);
+        let placed = def.place_rect(&lay, plot_rect, plot_rect, &occupied, 0.0);
         assert!(placed.width > 0.0);
     }
 
@@ -511,12 +562,12 @@ mod tests {
         let lay = leg.layout(&entries, plot_rect.width);
 
         leg.pos(LegendPos::UpperCenter);
-        let uc = leg.place_rect(&lay, plot_rect, &[], 0.0);
+        let uc = leg.place_rect(&lay, plot_rect, plot_rect, &[], 0.0);
         assert!((uc.center()[0] - plot_rect.center()[0]).abs() < 1e-9);
         assert!((uc.top() - (plot_rect.top() + 6.0)).abs() < 1e-9);
 
         leg.pos(LegendPos::LowerCenter);
-        let lc = leg.place_rect(&lay, plot_rect, &[], 0.0);
+        let lc = leg.place_rect(&lay, plot_rect, plot_rect, &[], 0.0);
         assert!((lc.center()[0] - plot_rect.center()[0]).abs() < 1e-9);
         assert!((lc.bottom() - (plot_rect.bottom() - 6.0)).abs() < 1e-9);
 
@@ -539,7 +590,7 @@ mod tests {
             BoxAnchor::UpperRight,
         ] {
             leg.pos(LegendPos::Fractional { u: 0.5, v: 0.5, anchor });
-            let r = leg.place_rect(&lay, plot_rect, &[], 0.0);
+            let r = leg.place_rect(&lay, plot_rect, plot_rect, &[], 0.0);
             assert_eq!(r.width, lay.width);
             assert_eq!(r.height, lay.height);
         }
@@ -548,14 +599,47 @@ mod tests {
             v: 0.0,
             anchor: BoxAnchor::LowerCenter,
         });
-        let fr = leg.place_rect(&lay, plot_rect, &[], 0.0);
+        let fr = leg.place_rect(&lay, plot_rect, plot_rect, &[], 0.0);
         assert!((fr.center()[0] - plot_rect.center()[0]).abs() < 1e-9);
         assert!((fr.bottom() - plot_rect.bottom()).abs() < 1e-9);
 
         // OutsideRight regression: stays right of plot_rect.
         assert!(LegendPos::OutsideRight.is_outside());
         leg.pos(LegendPos::OutsideRight);
-        let or = leg.place_rect(&lay, plot_rect, &[], 0.0);
+        let or = leg.place_rect(&lay, plot_rect, plot_rect, &[], 0.0);
         assert!((or.left() - (plot_rect.right() + 8.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn outside_top_grid_and_page_clamping() {
+        let entries: Vec<LegendEntry> = (1..=8)
+            .map(|i| LegendEntry {
+                label: format!("Long Series Label {i}"),
+                swatch: LegendSwatch::Line {
+                    stroke: Stroke::curve(STEEL_BLUE),
+                    marker: None,
+                },
+            })
+            .collect();
+        let page_rect = Rect::new(0.0, 0.0, 385.0, 236.0);
+        let plot_rect = Rect::new(62.0, 44.0, 315.0, 152.0);
+
+        // 2x4 explicit grid via grid(2, 4) and compact col_gap.
+        let mut leg = Legend::new();
+        leg.pos(LegendPos::OutsideTop).grid(2, 4).col_gap(8.0).font_size(8.0);
+        let lay_2x4 = leg.layout(&entries, page_rect.width - 8.0);
+        assert_eq!(lay_2x4.cols, 4);
+        let placed = leg.place_rect(&lay_2x4, plot_rect, page_rect, &[], 6.0);
+        assert!(placed.left() >= page_rect.left() + 4.0 - 1e-9);
+        assert!(placed.right() <= page_rect.right() - 4.0 + 1e-9 || lay_2x4.width > page_rect.width - 8.0);
+
+        // 3x3 layout via num_row(3) with num_col(0) on 9 entries.
+        let mut entries9 = entries.clone();
+        entries9.push(entries[0].clone());
+        let mut leg_row = Legend::new();
+        leg_row.pos(LegendPos::OutsideTop).num_row(3).col_gap(-2.0).col_gap(f64::NAN);
+        assert!((leg_row.col_gap - 12.0).abs() < 1e-9);
+        let lay_3x3 = leg_row.layout(&entries9, page_rect.width - 8.0);
+        assert_eq!(lay_3x3.cols, 3);
     }
 }

@@ -2147,12 +2147,12 @@ impl Axes {
             if !entries.is_empty() {
                 match legend.pos {
                     LegendPos::OutsideTop => {
-                        let layout = legend.layout(entries, (rect.width - left - right).max(80.0));
+                        let layout = legend.layout(entries, (rect.width - 8.0).max(80.0));
                         outside_top_y = rect.top() + outer + title_space;
                         top += layout.height + 6.0;
                     }
                     LegendPos::OutsideBottom => {
-                        let layout = legend.layout(entries, (rect.width - left - right).max(80.0));
+                        let layout = legend.layout(entries, (rect.width - 8.0).max(80.0));
                         outside_bottom_y = rect.bottom() - outer - layout.height;
                         bottom += layout.height + 6.0;
                     }
