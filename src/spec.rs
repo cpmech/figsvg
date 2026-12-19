@@ -27,7 +27,7 @@ pub const SPEC_SCHEMA: &str = r##"{
   "$options": {
     "shared_colorbar": "right | left | top | bottom",
     "ticks_x / ticks_y": "auto | none | pi | <count> | {\"step\": 0.5, \"minor\": 0.1, \"decimals\": 1} | {\"custom\": [[0, \"A\"]]}",
-    "legend": "bool | best | upper_right | upper_left | upper_center | lower_right | lower_left | lower_center | center_right | center_left | outside_top | outside_bottom | outside_right | {\"pos\": \"best\" | {\"u\": 0.5, \"v\": 0.8, \"anchor\": \"center\"}, \"num_col\": 2, \"frame\": true, \"font_size\": 8.5, \"handle_len\": 18, \"title\": \"Legend\"}",
+    "legend": "bool | best | upper_right | upper_left | upper_center | lower_right | lower_left | lower_center | center_right | center_left | outside_top | outside_bottom | outside_right | {\"pos\": \"best\" | {\"u\": 0.5, \"v\": 0.8, \"anchor\": \"center\"}, \"num_col\": 2, \"num_row\": 2, \"grid\": [2, 3], \"col_gap\": 10.0, \"frame\": true, \"font_size\": 8.5, \"handle_len\": 18, \"title\": \"Legend\"}",
     "line / scatter": "accepts x & y arrays, or external {\"csv\": \"data.csv\", \"x_col\": \"0\", \"y_col\": \"1\"} via render_json_with_base / CLI; style: - | -- | : | -. | none",
     "bar": "positions + values, or categories + values; colors: array of color names or hex strings; value_labels: none | edge | center",
     "bar value_labels": "none | edge | center",
@@ -775,6 +775,21 @@ fn apply_legend_spec(ax: &mut Axes, val: &JsonValue) -> Result<(), String> {
             let leg = ax.legend(pos);
             if let Some(nc) = obj_usize(m, "num_col") {
                 leg.num_col(nc);
+            }
+            if let Some(nr) = obj_usize(m, "num_row") {
+                leg.num_row(nr);
+            }
+            if let Some(JsonValue::Arr(g)) = m.get("grid") {
+                if g.len() == 2 {
+                    if let (Some(r), Some(c)) = (g[0].as_f64(), g[1].as_f64()) {
+                        if r >= 0.0 && c >= 0.0 {
+                            leg.grid(r as usize, c as usize);
+                        }
+                    }
+                }
+            }
+            if let Some(cg) = obj_f64(m, "col_gap") {
+                leg.col_gap(cg);
             }
             if let Some(fr) = obj_bool(m, "frame") {
                 leg.frame(fr);
