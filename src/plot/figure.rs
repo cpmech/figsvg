@@ -215,8 +215,8 @@ impl Figure {
     /// tick labels and x-labels on interior (non-bottom) rows in multi-row grids.
     ///
     /// Limits are shared only when a column contains at least two single-cell panels and
-    /// every one uses the same x-axis [`Scale`]. A column with fewer than two single-cell
-    /// panels or mixing linear and logarithmic panels is left independent, so its panels
+    /// every one uses the same x-axis [`Scale`] and x-axis break. A column with fewer than two
+    /// single-cell panels or mixing differing scales or breaks is left independent, so its panels
     /// keep their own tick labels.
     ///
     /// If any panel in the column sets explicit x limits, the shared range is the union of
@@ -232,8 +232,8 @@ impl Figure {
     /// tick labels and y-labels on interior (non-leftmost) columns in multi-column grids.
     ///
     /// Limits are shared only when a row contains at least two single-cell panels and
-    /// every one uses the same y-axis [`Scale`]. A row with fewer than two single-cell
-    /// panels or mixing linear and logarithmic panels is left independent, so its panels
+    /// every one uses the same y-axis [`Scale`] and y-axis break. A row with fewer than two
+    /// single-cell panels or mixing differing scales or breaks is left independent, so its panels
     /// keep their own tick labels.
     ///
     /// If any panel in the row sets explicit y limits, the shared range is the union of
@@ -386,7 +386,11 @@ impl Figure {
                     continue;
                 }
                 let scale = members[0].current_x_scale();
-                if members.iter().any(|member| member.current_x_scale() != scale) {
+                let x_break = members[0].current_x_break();
+                if members
+                    .iter()
+                    .any(|member| member.current_x_scale() != scale || member.current_x_break() != x_break)
+                {
                     continue;
                 }
                 col_xlim[c] = shared_group_limits(&members, scale, true);
@@ -413,7 +417,11 @@ impl Figure {
                     continue;
                 }
                 let scale = members[0].current_y_scale();
-                if members.iter().any(|member| member.current_y_scale() != scale) {
+                let y_break = members[0].current_y_break();
+                if members
+                    .iter()
+                    .any(|member| member.current_y_scale() != scale || member.current_y_break() != y_break)
+                {
                     continue;
                 }
                 row_ylim[r] = shared_group_limits(&members, scale, false);
@@ -673,5 +681,40 @@ mod tests {
         fig_y.axes(0, 1).y_scale(s1).plot(&[0.0, 1.0], &[-0.2, 1000.0]);
         let svg_y = fig_y.finish();
         assert_eq!(svg_y.matches(">1000</text>").count(), 1);
+
+        // Matching y_break / x_break shares limits; differing breaks stay independent.
+        let mut fig_brk_same = Figure::new(500.0, 260.0);
+        fig_brk_same.grid(1, 2).share_y(true);
+        fig_brk_same
+            .axes(0, 0)
+            .y_break(0.0, 20.0)
+            .ylim(0.0, 70.0)
+            .plot(&[0.0, 1.0], &[25.0, 60.0]);
+        fig_brk_same
+            .axes(0, 1)
+            .y_break(0.0, 20.0)
+            .ylim(0.0, 70.0)
+            .plot(&[0.0, 1.0], &[30.0, 65.0]);
+        assert_eq!(fig_brk_same.finish().matches(">60</text>").count(), 1);
+
+        let mut fig_brk_diff = Figure::new(500.0, 260.0);
+        fig_brk_diff.grid(1, 2).share_y(true);
+        fig_brk_diff
+            .axes(0, 0)
+            .y_break(0.0, 20.0)
+            .ylim(0.0, 70.0)
+            .plot(&[0.0, 1.0], &[25.0, 60.0]);
+        fig_brk_diff.axes(0, 1).ylim(0.0, 70.0).plot(&[0.0, 1.0], &[30.0, 65.0]);
+        assert_eq!(fig_brk_diff.finish().matches(">60</text>").count(), 2);
+
+        let mut fig_xbrk_diff = Figure::new(360.0, 360.0);
+        fig_xbrk_diff.grid(2, 1).share_x(true);
+        fig_xbrk_diff
+            .axes(0, 0)
+            .x_break(0.0, 20.0)
+            .xlim(0.0, 60.0)
+            .plot(&[25.0, 55.0], &[0.0, 1.0]);
+        fig_xbrk_diff.axes(1, 0).xlim(0.0, 60.0).plot(&[25.0, 55.0], &[0.0, 1.0]);
+        assert_eq!(fig_xbrk_diff.finish().matches(">40</text>").count(), 2);
     }
 }

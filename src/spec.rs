@@ -26,6 +26,7 @@ pub const SPEC_SCHEMA: &str = r##"{
   "$schema": "figsvg-v2-spec",
   "$options": {
     "shared_colorbar": "right | left | top | bottom",
+    "x_break / y_break / y_break_twinx": "[from, to] | {\"from\": 0.0, \"to\": 20.0, \"gap_px\": 22.0}",
     "ticks_x / ticks_y": "auto | none | pi | <count> | {\"step\": 0.5, \"minor\": 0.1, \"decimals\": 1} | {\"custom\": [[0, \"A\"]]}",
     "legend": "bool | best | upper_right | upper_left | upper_center | lower_right | lower_left | lower_center | center_right | center_left | outside_top | outside_bottom | outside_right | {\"pos\": \"best\" | {\"u\": 0.5, \"v\": 0.8, \"anchor\": \"center\"}, \"num_col\": 2, \"num_row\": 2, \"grid\": [2, 3], \"col_gap\": 10.0, \"frame\": true, \"font_size\": 8.5, \"handle_len\": 18, \"title\": \"Legend\"}",
     "line / scatter": "accepts x & y arrays, or external {\"csv\": \"data.csv\", \"x_col\": \"0\", \"y_col\": \"1\"} via render_json_with_base / CLI; style: - | -- | : | -. | none",
@@ -288,6 +289,39 @@ fn apply_axes_spec(ax: &mut Axes, obj: &BTreeMap<String, JsonValue>, csv_policy:
     }
     if let Some(lim) = obj_f64_pair(obj, "ylim") {
         ax.ylim(lim[0], lim[1]);
+    }
+    if let Some(g) = obj_f64(obj, "x_break_gap_px") {
+        ax.x_break_gap_px(g);
+    }
+    if let Some(g) = obj_f64(obj, "y_break_gap_px") {
+        ax.y_break_gap_px(g);
+    }
+    if let Some(g) = obj_f64(obj, "y_break_twinx_gap_px") {
+        ax.y_break_twinx_gap_px(g);
+    }
+    if let Some(val) = obj.get("x_break") {
+        if let Some((from, to, gap)) = parse_axis_break_spec(val, "x_break")? {
+            ax.x_break(from, to);
+            if let Some(g) = gap {
+                ax.x_break_gap_px(g);
+            }
+        }
+    }
+    if let Some(val) = obj.get("y_break") {
+        if let Some((from, to, gap)) = parse_axis_break_spec(val, "y_break")? {
+            ax.y_break(from, to);
+            if let Some(g) = gap {
+                ax.y_break_gap_px(g);
+            }
+        }
+    }
+    if let Some(val) = obj.get("y_break_twinx") {
+        if let Some((from, to, gap)) = parse_axis_break_spec(val, "y_break_twinx")? {
+            ax.y_break_twinx(from, to);
+            if let Some(g) = gap {
+                ax.y_break_twinx_gap_px(g);
+            }
+        }
     }
     if let Some(m) = obj_f64_pair(obj, "margins") {
         ax.margins(m[0], m[1]);
@@ -847,6 +881,43 @@ fn parse_box_anchor(s: &str) -> Result<BoxAnchor, String> {
         "upper_center" | "uc" | "top_center" => Ok(BoxAnchor::UpperCenter),
         "upper_right" | "ur" | "top_right" => Ok(BoxAnchor::UpperRight),
         other => Err(format!("unknown legend anchor `{other}`")),
+    }
+}
+
+fn parse_axis_break_spec(val: &JsonValue, field: &str) -> Result<Option<(f64, f64, Option<f64>)>, String> {
+    match val {
+        JsonValue::Null => Ok(None),
+        JsonValue::Arr(a) => {
+            if a.len() != 2 {
+                return Err(format!("{field} must be a [from, to] array or {{\"from\", \"to\", \"gap_px\"?}} object"));
+            }
+            let (Some(from), Some(to)) = (a[0].as_f64(), a[1].as_f64()) else {
+                return Err(format!("{field} endpoints must be finite numbers"));
+            };
+            if !from.is_finite() || !to.is_finite() || from == to {
+                return Err(format!("{field} requires distinct finite endpoints"));
+            }
+            Ok(Some((from, to, None)))
+        }
+        JsonValue::Obj(m) => {
+            let from = obj_f64(m, "from").ok_or_else(|| format!("{field} object requires numeric `from`"))?;
+            let to = obj_f64(m, "to").ok_or_else(|| format!("{field} object requires numeric `to`"))?;
+            if !from.is_finite() || !to.is_finite() || from == to {
+                return Err(format!("{field} requires distinct finite endpoints"));
+            }
+            let gap = match m.get("gap_px") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => {
+                    let g = v.as_f64().ok_or_else(|| format!("{field}.gap_px must be a positive number"))?;
+                    if !g.is_finite() || g <= 0.0 {
+                        return Err(format!("{field}.gap_px must be a positive number"));
+                    }
+                    Some(g)
+                }
+            };
+            Ok(Some((from, to, gap)))
+        }
+        _ => Err(format!("{field} must be a [from, to] array or {{\"from\", \"to\", \"gap_px\"?}} object")),
     }
 }
 
@@ -1526,6 +1597,15 @@ mod tests {
             (r#"{"padding":"wide"#, "unterminated"),
             (r#"["#, "unexpected end"),
             (r#"{"panels":[{"series":[{"type":"line","csv":"data.csv"}]}]}"#, "csv"),
+            (r#"{"panels":[{"y_break":[0]}]}"#, "y_break"),
+            (r#"{"panels":[{"y_break":["a",20]}]}"#, "y_break"),
+            (r#"{"panels":[{"y_break":[10,10]}]}"#, "y_break"),
+            (r#"{"panels":[{"x_break":{"to":10}}]}"#, "x_break"),
+            (r#"{"panels":[{"x_break":{"from":0}}]}"#, "x_break"),
+            (r#"{"panels":[{"x_break":{"from":5,"to":5}}]}"#, "x_break"),
+            (r#"{"panels":[{"y_break":{"from":0,"to":20,"gap_px":-4}}]}"#, "gap_px"),
+            (r#"{"panels":[{"y_break":{"from":0,"to":20,"gap_px":"wide"}}]}"#, "gap_px"),
+            (r#"{"panels":[{"y_break":true}]}"#, "y_break"),
         ];
         for (spec, needle) in cases {
             let err = render_json(spec).err().unwrap_or_default();
@@ -1553,6 +1633,12 @@ mod tests {
                 {
                     "xlim": [0],
                     "ylim": [0, 2, 3],
+                    "x_break": {"from": 0.1, "to": 0.4, "gap_px": 24.0},
+                    "x_break_gap_px": 24.0,
+                    "y_break": {"from": 0.0, "to": 0.5},
+                    "y_break_gap_px": 20.0,
+                    "y_break_twinx": {"from": 0.0, "to": 0.5, "gap_px": 18.0},
+                    "y_break_twinx_gap_px": 18.0,
                     "plot_background": "notacolor",
                     "ticks_x": {"step": 1.0, "minor": 0.5, "decimals": 2},
                     "ticks_y": {"custom": [[0, "A"], [1, 2], [2]]},
@@ -1572,6 +1658,8 @@ mod tests {
                     ]
                 },
                 {
+                    "y_break_twinx": [0.0, 0.5],
+                    "ylabel_twinx": "R",
                     "series": [
                         {"type": "contour", "xs": [0, 1], "ys": [0, 1], "zs": [0, 1, 1, 2],
                          "triangles": [[0, 1], [0, 1, 2, 3], ["a", 0, 1], [0, 1, 2], 5]}

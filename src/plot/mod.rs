@@ -32,4 +32,4 @@ pub use series::{FillBetween, LinePlot, RayEndpoint, RefLine, Span};
 pub use shapes::{CurveSeg, DataShape};
 pub use slope_icon::SlopeIcon;
 pub use surface3d::{Axes3D, Camera3D, Curve3D, Surface3D, Triad3D};
-pub use ticks::{generate_ticks, Scale, Tick, TickSet, TickSpec};
+pub use ticks::{generate_ticks, generate_ticks_with_break, AxisBreak, Scale, Tick, TickSet, TickSpec};

@@ -16,7 +16,7 @@ use crate::plot::legend::{Legend, LegendEntry, LegendPos, LegendSwatch};
 use crate::plot::series::{FillBetween, LinePlot, RayEndpoint, RefKind, RefLine, Span, SpanKind};
 use crate::plot::shapes::{CurveSeg, DataShape};
 use crate::plot::slope_icon::SlopeIcon;
-use crate::plot::ticks::{generate_ticks, symlog_forward, symlog_inverse, Scale, TickSet, TickSpec};
+use crate::plot::ticks::{generate_ticks_with_break, scale_forward, symlog_forward, symlog_inverse, AxisBreak, Scale, TickSet, TickSpec};
 use crate::style::{Color, Fill, LineStyle, Marker, Stroke, GRAY_LIGHT, GRAY_MID, LABEL_PX, PALETTE, TICK_PX};
 
 /// Length of major tick marks, in pixels.
@@ -24,6 +24,12 @@ const MAJOR_TICK_PX: f64 = 3.5;
 
 /// Length of minor tick marks, in pixels.
 const MINOR_TICK_PX: f64 = 2.0;
+
+/// Default visual width reserved for a horizontal axis break band, in pixels.
+const DEFAULT_X_BREAK_GAP_PX: f64 = 26.0;
+
+/// Default visual height reserved for a vertical axis break band, in pixels.
+const DEFAULT_Y_BREAK_GAP_PX: f64 = 22.0;
 
 /// Horizontal alignment of an [`Axes`] title relative to the plot frame.
 ///
@@ -103,6 +109,10 @@ pub struct DataMap {
     ymax: f64,
     x_scale: Scale,
     y_scale: Scale,
+    x_break: Option<AxisBreak>,
+    x_break_gap_frac: f64,
+    y_break: Option<AxisBreak>,
+    y_break_gap_frac: f64,
     invert_x: bool,
     invert_y: bool,
 }
@@ -123,16 +133,47 @@ impl DataMap {
         (self.ymin, self.ymax)
     }
 
+    /// Returns the active horizontal [`AxisBreak`], if one overlaps `(xmin, xmax)`.
+    pub const fn x_break(&self) -> Option<AxisBreak> {
+        self.x_break
+    }
+
+    /// Returns the active vertical [`AxisBreak`], if one overlaps `(ymin, ymax)`.
+    pub const fn y_break(&self) -> Option<AxisBreak> {
+        self.y_break
+    }
+
+    /// Returns whether either axis carries an active break.
+    pub(crate) const fn has_break(&self) -> bool {
+        self.x_break.is_some() || self.y_break.is_some()
+    }
+
+    /// Returns `(center_px, band_width_px)` of the horizontal break band, if active.
+    pub(crate) fn x_break_band_px(&self) -> Option<(f64, f64)> {
+        let brk = self.x_break?;
+        let p0 = self.x_to_px(brk.from)?;
+        let p1 = self.x_to_px(brk.to)?;
+        Some((0.5 * (p0 + p1), (p1 - p0).abs()))
+    }
+
+    /// Returns `(center_px, band_height_px)` of the vertical break band, if active.
+    pub(crate) fn y_break_band_px(&self) -> Option<(f64, f64)> {
+        let brk = self.y_break?;
+        let p0 = self.y_to_px(brk.from)?;
+        let p1 = self.y_to_px(brk.to)?;
+        Some((0.5 * (p0 + p1), (p1 - p0).abs()))
+    }
+
     /// Maps a data `x` coordinate to an SVG page `x` pixel, or `None` if non-finite or non-positive on log scale.
     pub fn x_to_px(&self, x: f64) -> Option<f64> {
-        let t = axis_fraction(x, self.xmin, self.xmax, self.x_scale)?;
+        let t = axis_fraction_with_break(x, self.xmin, self.xmax, self.x_scale, self.x_break, self.x_break_gap_frac)?;
         let t = if self.invert_x { 1.0 - t } else { t };
         Some(self.plot_rect.x + t * self.plot_rect.width)
     }
 
     /// Maps a data `y` coordinate to an SVG page `y` pixel, or `None` if non-finite or non-positive on log scale.
     pub fn y_to_px(&self, y: f64) -> Option<f64> {
-        let t = axis_fraction(y, self.ymin, self.ymax, self.y_scale)?;
+        let t = axis_fraction_with_break(y, self.ymin, self.ymax, self.y_scale, self.y_break, self.y_break_gap_frac)?;
         let t = if self.invert_y { t } else { 1.0 - t };
         Some(self.plot_rect.y + t * self.plot_rect.height)
     }
@@ -141,6 +182,38 @@ impl DataMap {
     pub fn to_px(&self, x: f64, y: f64) -> Option<Pt> {
         Some([self.x_to_px(x)?, self.y_to_px(y)?])
     }
+}
+
+fn axis_fraction_with_break(value: f64, min: f64, max: f64, scale: Scale, active_break: Option<AxisBreak>, gap_frac: f64) -> Option<f64> {
+    let Some(brk) = active_break else {
+        return axis_fraction(value, min, max, scale);
+    };
+    if !min.is_finite() || !max.is_finite() || min >= max {
+        return None;
+    }
+    let u = scale_forward(value, scale)?;
+    let u_min = scale_forward(min, scale)?;
+    let u_max = scale_forward(max, scale)?;
+    let u0 = scale_forward(brk.from, scale)?;
+    let u1 = scale_forward(brk.to, scale)?;
+    let d1 = (u0 - u_min).max(0.0);
+    let d2 = (u_max - u1).max(0.0);
+    let d_act = d1 + d2;
+    let break_span = u1 - u0;
+    if !d_act.is_finite() || d_act <= 0.0 || !break_span.is_finite() || break_span <= 0.0 {
+        return axis_fraction(value, min, max, scale);
+    }
+    let g = if gap_frac.is_finite() { gap_frac.clamp(0.02, 0.45) } else { 0.10 };
+    let k = (1.0 - g) / d_act;
+    let w1 = (1.0 - g) * (d1 / d_act);
+    let t = if u <= u0 {
+        k * (u - u_min)
+    } else if u < u1 {
+        w1 + g * ((u - u0) / break_span)
+    } else {
+        w1 + g + k * (u - u1)
+    };
+    t.is_finite().then_some(t)
 }
 
 fn axis_fraction(value: f64, min: f64, max: f64, scale: Scale) -> Option<f64> {
@@ -387,6 +460,12 @@ pub struct Axes {
     x_scale: Scale,
     y_scale: Scale,
     y_scale_twinx: Scale,
+    x_break: Option<AxisBreak>,
+    y_break: Option<AxisBreak>,
+    y_break_twinx: Option<AxisBreak>,
+    x_break_gap_px: Option<f64>,
+    y_break_gap_px: Option<f64>,
+    y_break_twinx_gap_px: Option<f64>,
     invert_x: bool,
     invert_y: bool,
     invert_y_twinx: bool,
@@ -464,6 +543,12 @@ impl Axes {
             x_scale: Scale::Linear,
             y_scale: Scale::Linear,
             y_scale_twinx: Scale::Linear,
+            x_break: None,
+            y_break: None,
+            y_break_twinx: None,
+            x_break_gap_px: None,
+            y_break_gap_px: None,
+            y_break_twinx_gap_px: None,
             invert_x: false,
             invert_y: false,
             invert_y_twinx: false,
@@ -923,6 +1008,29 @@ impl Axes {
         self
     }
 
+    /// Collapses the secondary (right-hand) y-axis interval between `from` and `to` into a compact
+    /// break band marked by a `"Z"` indicator on the right spine.
+    ///
+    /// If `from > to` the pair is swapped; non-finite or equal endpoints are ignored.
+    pub fn y_break_twinx(&mut self, from: f64, to: f64) -> &mut Self {
+        if let Some(mut brk) = AxisBreak::new(from, to) {
+            brk.gap_px = self.y_break_twinx_gap_px;
+            self.y_break_twinx = Some(brk);
+        }
+        self
+    }
+
+    /// Sets the visual pixel height reserved for an active [`y_break_twinx`](Self::y_break_twinx) band (default `22.0` px).
+    pub fn y_break_twinx_gap_px(&mut self, gap_px: f64) -> &mut Self {
+        if gap_px.is_finite() && gap_px > 0.0 {
+            self.y_break_twinx_gap_px = Some(gap_px);
+            if let Some(brk) = &mut self.y_break_twinx {
+                brk.gap_px = Some(gap_px);
+            }
+        }
+        self
+    }
+
     /// Sets both x-axis and y-axis labels (supports inline `$...$` math).
     pub fn labels(&mut self, xlabel: &str, ylabel: &str) -> &mut Self {
         self.xlabel = xlabel.to_string();
@@ -1029,6 +1137,55 @@ impl Axes {
     /// Switches the y-axis between base-10 logarithmic (`true`) and linear (`false`).
     pub fn log_y(&mut self, log: bool) -> &mut Self {
         self.y_scale = if log { Scale::Log10 } else { Scale::Linear };
+        self
+    }
+
+    /// Collapses the x-axis interval between `from` and `to` into a compact break band marked by a
+    /// `"Z"` break indicator on the horizontal spine(s), hiding ticks inside `(from, to)`.
+    ///
+    /// If `from > to` the pair is swapped; non-finite or equal endpoints are ignored.
+    pub fn x_break(&mut self, from: f64, to: f64) -> &mut Self {
+        if let Some(mut brk) = AxisBreak::new(from, to) {
+            brk.gap_px = self.x_break_gap_px;
+            self.x_break = Some(brk);
+        }
+        self
+    }
+
+    /// Collapses the y-axis interval between `from` and `to` into a compact break band marked by a
+    /// `"Z"` break indicator on the vertical spine(s), hiding ticks inside `(from, to)`.
+    ///
+    /// For example, `.ylim(0.0, 70.0).y_break(0.0, 20.0)` (or `.y_break(0.0, 20.0)` with data above `20`)
+    /// anchors `0` at the bottom of the y-axis, compresses `[0, 20]` into a small break band with a `"Z"`
+    /// spine glyph, and displays `[20, 70]` without compression. If `from > to` the pair is swapped;
+    /// non-finite or equal endpoints are ignored.
+    pub fn y_break(&mut self, from: f64, to: f64) -> &mut Self {
+        if let Some(mut brk) = AxisBreak::new(from, to) {
+            brk.gap_px = self.y_break_gap_px;
+            self.y_break = Some(brk);
+        }
+        self
+    }
+
+    /// Sets the visual pixel width reserved for an active [`x_break`](Self::x_break) band (default `26.0` px).
+    pub fn x_break_gap_px(&mut self, gap_px: f64) -> &mut Self {
+        if gap_px.is_finite() && gap_px > 0.0 {
+            self.x_break_gap_px = Some(gap_px);
+            if let Some(brk) = &mut self.x_break {
+                brk.gap_px = Some(gap_px);
+            }
+        }
+        self
+    }
+
+    /// Sets the visual pixel height reserved for an active [`y_break`](Self::y_break) band (default `22.0` px).
+    pub fn y_break_gap_px(&mut self, gap_px: f64) -> &mut Self {
+        if gap_px.is_finite() && gap_px > 0.0 {
+            self.y_break_gap_px = Some(gap_px);
+            if let Some(brk) = &mut self.y_break {
+                brk.gap_px = Some(gap_px);
+            }
+        }
         self
     }
 
@@ -1297,6 +1454,34 @@ impl Axes {
         self.y_scale
     }
 
+    /// Returns the configured x-axis break, if any.
+    pub(crate) fn current_x_break(&self) -> Option<AxisBreak> {
+        self.x_break
+    }
+
+    /// Returns the configured y-axis break, if any.
+    pub(crate) fn current_y_break(&self) -> Option<AxisBreak> {
+        self.y_break
+    }
+
+    fn generate_x_ticks(&self, xmin: f64, xmax: f64, spec: &TickSpec, axis_px: f64) -> TickSet {
+        let active = self.x_break.and_then(|b| b.resolve_on(xmin, xmax, self.x_scale));
+        let gap_frac = active.map_or(0.0, |b| b.resolved_gap_frac(axis_px, DEFAULT_X_BREAK_GAP_PX));
+        generate_ticks_with_break(xmin, xmax, self.x_scale, spec, axis_px, false, active, gap_frac)
+    }
+
+    fn generate_y_ticks(&self, ymin: f64, ymax: f64, spec: &TickSpec, axis_px: f64) -> TickSet {
+        let active = self.y_break.and_then(|b| b.resolve_on(ymin, ymax, self.y_scale));
+        let gap_frac = active.map_or(0.0, |b| b.resolved_gap_frac(axis_px, DEFAULT_Y_BREAK_GAP_PX));
+        generate_ticks_with_break(ymin, ymax, self.y_scale, spec, axis_px, true, active, gap_frac)
+    }
+
+    fn generate_twinx_ticks(&self, ymin: f64, ymax: f64, axis_px: f64) -> TickSet {
+        let active = self.y_break_twinx.and_then(|b| b.resolve_on(ymin, ymax, self.y_scale_twinx));
+        let gap_frac = active.map_or(0.0, |b| b.resolved_gap_frac(axis_px, DEFAULT_Y_BREAK_GAP_PX));
+        generate_ticks_with_break(ymin, ymax, self.y_scale_twinx, &self.ticks_y_twinx, axis_px, true, active, gap_frac)
+    }
+
     fn resolved_xtick_font(&self) -> f64 {
         self.tick_font_size_x.unwrap_or(self.tick_font_size)
     }
@@ -1338,18 +1523,18 @@ impl Axes {
         let prelim_xt = if self.hide_axes || self.hide_xticks || opts.suppress_x {
             TickSet::default()
         } else {
-            generate_ticks(xmin, xmax, self.x_scale, &eff_ticks_x, prelim_w, false)
+            self.generate_x_ticks(xmin, xmax, &eff_ticks_x, prelim_w)
         };
         let prelim_yt = if self.hide_axes || self.hide_yticks || opts.suppress_y {
             TickSet::default()
         } else {
-            generate_ticks(ymin, ymax, self.y_scale, &eff_ticks_y, prelim_h, true)
+            self.generate_y_ticks(ymin, ymax, &eff_ticks_y, prelim_h)
         };
         let prelim_yt2 = if self.hide_axes || !self.has_twinx() {
             TickSet::default()
         } else {
             let (y2_min, y2_max) = self.resolve_twinx_y_bounds();
-            generate_ticks(y2_min, y2_max, self.y_scale_twinx, &self.ticks_y_twinx, prelim_h, true)
+            self.generate_twinx_ticks(y2_min, y2_max, prelim_h)
         };
         let m = self.compute_margins(&prelim_xt, &prelim_yt, &prelim_yt2, &entries, rect, opts);
         (m.left, m.bottom)
@@ -1391,17 +1576,17 @@ impl Axes {
         let prelim_xt = if hide_x {
             TickSet::default()
         } else {
-            generate_ticks(xmin, xmax, self.x_scale, &eff_ticks_x, prelim_w, false)
+            self.generate_x_ticks(xmin, xmax, &eff_ticks_x, prelim_w)
         };
         let prelim_yt = if hide_y {
             TickSet::default()
         } else {
-            generate_ticks(ymin, ymax, self.y_scale, &eff_ticks_y, prelim_h, true)
+            self.generate_y_ticks(ymin, ymax, &eff_ticks_y, prelim_h)
         };
         let prelim_yt2 = if self.hide_axes || !has_twinx {
             TickSet::default()
         } else {
-            generate_ticks(y2_min, y2_max, self.y_scale_twinx, &self.ticks_y_twinx, prelim_h, true)
+            self.generate_twinx_ticks(y2_min, y2_max, prelim_h)
         };
 
         let mut margins = self.compute_margins(&prelim_xt, &prelim_yt, &prelim_yt2, &entries, rect, opts);
@@ -1416,10 +1601,22 @@ impl Axes {
             return;
         }
 
+        let active_xb = self.x_break.and_then(|b| b.resolve_on(xmin, xmax, self.x_scale));
+        let active_yb = self.y_break.and_then(|b| b.resolve_on(ymin, ymax, self.y_scale));
+        let active_yb2 = if has_twinx {
+            self.y_break_twinx.and_then(|b| b.resolve_on(y2_min, y2_max, self.y_scale_twinx))
+        } else {
+            None
+        };
+
         // Enforce equal data-to-pixel aspect ratio by fitting the plot box tightly to the data range.
-        if self.equal_axes && self.x_scale == Scale::Linear && self.y_scale == Scale::Linear {
+        if self.equal_axes && self.x_scale == Scale::Linear && self.y_scale == Scale::Linear && active_xb.is_none() && active_yb.is_none() {
             plot_rect = fit_equal_plot_rect(plot_rect, xmin, xmax, ymin, ymax);
         }
+
+        let xb_gap_frac = active_xb.map_or(0.0, |b| b.resolved_gap_frac(plot_rect.width, DEFAULT_X_BREAK_GAP_PX));
+        let yb_gap_frac = active_yb.map_or(0.0, |b| b.resolved_gap_frac(plot_rect.height, DEFAULT_Y_BREAK_GAP_PX));
+        let yb2_gap_frac = active_yb2.map_or(0.0, |b| b.resolved_gap_frac(plot_rect.height, DEFAULT_Y_BREAK_GAP_PX));
 
         let map = DataMap {
             plot_rect,
@@ -1429,6 +1626,10 @@ impl Axes {
             ymax,
             x_scale: self.x_scale,
             y_scale: self.y_scale,
+            x_break: active_xb,
+            x_break_gap_frac: xb_gap_frac,
+            y_break: active_yb,
+            y_break_gap_frac: yb_gap_frac,
             invert_x: self.invert_x,
             invert_y: self.invert_y,
         };
@@ -1440,6 +1641,10 @@ impl Axes {
             ymax: y2_max,
             x_scale: self.x_scale,
             y_scale: self.y_scale_twinx,
+            x_break: active_xb,
+            x_break_gap_frac: xb_gap_frac,
+            y_break: active_yb2,
+            y_break_gap_frac: yb2_gap_frac,
             invert_x: self.invert_x,
             invert_y: self.invert_y_twinx,
         };
@@ -1447,17 +1652,17 @@ impl Axes {
         let xticks = if self.hide_axes {
             TickSet::default()
         } else {
-            generate_ticks(xmin, xmax, self.x_scale, &eff_ticks_x, plot_rect.width, false)
+            self.generate_x_ticks(xmin, xmax, &eff_ticks_x, plot_rect.width)
         };
         let yticks = if self.hide_axes {
             TickSet::default()
         } else {
-            generate_ticks(ymin, ymax, self.y_scale, &eff_ticks_y, plot_rect.height, true)
+            self.generate_y_ticks(ymin, ymax, &eff_ticks_y, plot_rect.height)
         };
         let yticks_twinx = if self.hide_axes || !has_twinx {
             TickSet::default()
         } else {
-            generate_ticks(y2_min, y2_max, self.y_scale_twinx, &self.ticks_y_twinx, plot_rect.height, true)
+            self.generate_twinx_ticks(y2_min, y2_max, plot_rect.height)
         };
 
         // 1. Optional plot-area background.
@@ -1580,25 +1785,27 @@ impl Axes {
         let prelim_xt = if self.hide_axes || self.hide_xticks {
             TickSet::default()
         } else {
-            generate_ticks(xmin, xmax, self.x_scale, &eff_ticks_x, prelim_w, false)
+            self.generate_x_ticks(xmin, xmax, &eff_ticks_x, prelim_w)
         };
         let prelim_yt = if self.hide_axes || self.hide_yticks {
             TickSet::default()
         } else {
-            generate_ticks(ymin, ymax, self.y_scale, &eff_ticks_y, prelim_h, true)
+            self.generate_y_ticks(ymin, ymax, &eff_ticks_y, prelim_h)
         };
         let prelim_yt2 = if self.hide_axes || !self.has_twinx() {
             TickSet::default()
         } else {
             let (y2_min, y2_max) = self.resolve_twinx_y_bounds();
-            generate_ticks(y2_min, y2_max, self.y_scale_twinx, &self.ticks_y_twinx, prelim_h, true)
+            self.generate_twinx_ticks(y2_min, y2_max, prelim_h)
         };
         let margins = self.compute_margins(&prelim_xt, &prelim_yt, &prelim_yt2, &entries, rect, RenderOptions::default());
         let mut plot_rect = rect.inset(margins.left, margins.top, margins.right, margins.bottom);
         if plot_rect.width <= 4.0 || plot_rect.height <= 4.0 {
             return None;
         }
-        if self.equal_axes && self.x_scale == Scale::Linear && self.y_scale == Scale::Linear {
+        let active_xb = self.x_break.and_then(|b| b.resolve_on(xmin, xmax, self.x_scale));
+        let active_yb = self.y_break.and_then(|b| b.resolve_on(ymin, ymax, self.y_scale));
+        if self.equal_axes && self.x_scale == Scale::Linear && self.y_scale == Scale::Linear && active_xb.is_none() && active_yb.is_none() {
             plot_rect = fit_equal_plot_rect(plot_rect, xmin, xmax, ymin, ymax);
         }
         Some(plot_rect)
@@ -1740,7 +1947,7 @@ impl Axes {
         if !y_lo.is_finite() || !y_hi.is_finite() {
             (y_lo, y_hi) = if self.y_scale_twinx == Scale::Log10 { (0.1, 10.0) } else { (0.0, 1.0) };
         }
-        let (mut ymin, mut ymax) = pad_range(y_lo, y_hi, self.y_scale_twinx, self.margin_y);
+        let (mut ymin, mut ymax) = pad_range_with_break(y_lo, y_hi, self.y_scale_twinx, self.margin_y, self.y_break_twinx);
         if let Some(v) = self.ymin_twinx {
             ymin = v;
         }
@@ -1925,8 +2132,8 @@ impl Axes {
         let mx = if only_contours { 0.0 } else { self.margin_x };
         let my = if only_contours { 0.0 } else { self.margin_y };
 
-        let (mut xmin, mut xmax) = pad_range(x_lo, x_hi, self.x_scale, mx);
-        let (mut ymin, mut ymax) = pad_range(y_lo, y_hi, self.y_scale, my);
+        let (mut xmin, mut xmax) = pad_range_with_break(x_lo, x_hi, self.x_scale, mx, self.x_break);
+        let (mut ymin, mut ymax) = pad_range_with_break(y_lo, y_hi, self.y_scale, my, self.y_break);
 
         if pin_y_zero && y_lo >= 0.0 && self.y_scale != Scale::Log10 {
             ymin = 0.0;
@@ -2121,6 +2328,14 @@ impl Axes {
         let mut right = (outer + last_xtick_half_w).max(outer + 4.0).max(outer + twinx_space);
         let mut top = outer + title_space + if self.hide_axes { 0.0 } else { 4.0 };
         let mut bottom = outer + xtick_space + xlabel_space;
+        if !self.hide_axes {
+            if self.y_break.is_some() {
+                left = left.max(outer + 1.0);
+            }
+            if self.x_break.is_some() {
+                bottom = bottom.max(outer + 1.0);
+            }
+        }
 
         // Reserve space for contour colorbar according to its position.
         let mut top_colorbar_space = 0.0;
@@ -2554,8 +2769,10 @@ impl Axes {
                     }
                     RayEndpoint::Slope(m) => {
                         if m.is_finite() {
-                            let dx = (map.xmax - map.xmin).abs().max(1.0);
-                            if let (Some(p0), Some(p1)) = (map.to_px(x0, y0), map.to_px(x0 + dx, y0 + m * dx)) {
+                            let span_x = (map.xmax - map.xmin).abs().max(1.0);
+                            let dx = if map.has_break() { span_x * 1e-4 } else { span_x };
+                            let step_pt = map.to_px(x0 + dx, y0 + m * dx).or_else(|| map.to_px(x0 - dx, y0 - m * dx));
+                            if let (Some(p0), Some(p1)) = (map.to_px(x0, y0), step_pt) {
                                 if let Some((a, b)) = clip_infinite_line(p0, p1, r) {
                                     canvas.line(a, b, &rline.stroke);
                                 }
@@ -2647,8 +2864,8 @@ impl Axes {
             let origin_spine = Stroke::medium().with_color(Color::new(0x44, 0x44, 0x44)).with_width(0.85);
             let origin_tick = Stroke::hairline().with_color(Color::new(0x44, 0x44, 0x44)).with_width(0.75);
             let origin_minor = Stroke::hairline().with_color(Color::new(0x66, 0x66, 0x66)).with_width(0.60);
-            canvas.line([x_lo_px, axis_y], [x_hi_px, axis_y], &origin_spine);
-            canvas.line([axis_x, y_lo_px], [axis_x, y_hi_px], &origin_spine);
+            draw_horizontal_spine(canvas, axis_y, x_lo_px, x_hi_px, map.x_break_band_px(), &origin_spine);
+            draw_vertical_spine(canvas, axis_x, y_lo_px, y_hi_px, map.y_break_band_px(), &origin_spine);
 
             for &xv in &xticks.minor {
                 if let Some(px) = map.x_to_px(xv) {
@@ -2709,17 +2926,21 @@ impl Axes {
             return;
         }
 
+        let x_break_px = map.x_break_band_px();
+        let y_break_px = map.y_break_band_px();
+        let right_y_break_px = if has_twinx { map_twinx.y_break_band_px() } else { y_break_px };
+
         if self.frame.left {
-            canvas.line([r.left(), r.top()], [r.left(), r.bottom()], &left_spine);
+            draw_vertical_spine(canvas, r.left(), r.top(), r.bottom(), y_break_px, &left_spine);
         }
         if self.frame.right || has_twinx {
-            canvas.line([r.right(), r.top()], [r.right(), r.bottom()], &right_spine);
+            draw_vertical_spine(canvas, r.right(), r.top(), r.bottom(), right_y_break_px, &right_spine);
         }
         if self.frame.bottom {
-            canvas.line([r.left(), r.bottom()], [r.right(), r.bottom()], &spine);
+            draw_horizontal_spine(canvas, r.bottom(), r.left(), r.right(), x_break_px, &spine);
         }
         if self.frame.top {
-            canvas.line([r.left(), r.top()], [r.right(), r.top()], &spine);
+            draw_horizontal_spine(canvas, r.top(), r.left(), r.right(), x_break_px, &spine);
         }
 
         if self.frame.bottom {
@@ -3009,6 +3230,108 @@ fn contrast_text_color(bg: Color) -> Color {
         Color::WHITE
     } else {
         Color::BLACK
+    }
+}
+
+/// Draws a vertical axis spine at `x_spine` from `y_start` to `y_end`, interrupted by a `"Z"`
+/// break glyph when `break_band` (`(y_center_px, band_height_px)`) falls inside the spine span.
+fn draw_vertical_spine(canvas: &mut Canvas, x_spine: f64, y_start: f64, y_end: f64, break_band: Option<(f64, f64)>, stroke: &Stroke) {
+    let y_top = y_start.min(y_end);
+    let y_bot = y_start.max(y_end);
+    let Some((y_c, band_px)) = break_band else {
+        canvas.line([x_spine, y_start], [x_spine, y_end], stroke);
+        return;
+    };
+    if y_c <= y_top + 2.0 || y_c >= y_bot - 2.0 {
+        canvas.line([x_spine, y_start], [x_spine, y_end], stroke);
+        return;
+    }
+    let avail = (y_c - y_top).min(y_bot - y_c).min((band_px * 0.5).max(3.0));
+    let s = ((avail * 0.48) / 4.6).clamp(0.35, 1.0);
+    let dx = 4.2 * s;
+    let h_out = 3.3 * s;
+    let h_in = 1.5 * s;
+    let h_gap = (4.6 * s).min((y_c - y_top - 0.5).max(0.0)).min((y_bot - y_c - 0.5).max(0.0));
+
+    if y_c - h_gap > y_top + 0.2 {
+        canvas.line([x_spine, y_top], [x_spine, y_c - h_gap], stroke);
+    }
+    canvas.polyline(
+        &[
+            [x_spine - dx, y_c - h_out],
+            [x_spine + dx, y_c - h_in],
+            [x_spine - dx, y_c + h_in],
+            [x_spine + dx, y_c + h_out],
+        ],
+        stroke,
+    );
+    if y_bot > y_c + h_gap + 0.2 {
+        canvas.line([x_spine, y_c + h_gap], [x_spine, y_bot], stroke);
+    }
+}
+
+/// Draws a horizontal axis spine at `y_spine` from `x_start` to `x_end`, interrupted by a 90°-rotated
+/// `"Z"` break glyph when `break_band` (`(x_center_px, band_width_px)`) falls inside the spine span.
+fn draw_horizontal_spine(canvas: &mut Canvas, y_spine: f64, x_start: f64, x_end: f64, break_band: Option<(f64, f64)>, stroke: &Stroke) {
+    let x_left = x_start.min(x_end);
+    let x_right = x_start.max(x_end);
+    let Some((x_c, band_px)) = break_band else {
+        canvas.line([x_start, y_spine], [x_end, y_spine], stroke);
+        return;
+    };
+    if x_c <= x_left + 2.0 || x_c >= x_right - 2.0 {
+        canvas.line([x_start, y_spine], [x_end, y_spine], stroke);
+        return;
+    }
+    let avail = (x_c - x_left).min(x_right - x_c).min((band_px * 0.5).max(3.0));
+    let s = ((avail * 0.48) / 4.6).clamp(0.35, 1.0);
+    let dy = 4.2 * s;
+    let w_out = 3.3 * s;
+    let w_in = 1.5 * s;
+    let w_gap = (4.6 * s).min((x_c - x_left - 0.5).max(0.0)).min((x_right - x_c - 0.5).max(0.0));
+
+    if x_c - w_gap > x_left + 0.2 {
+        canvas.line([x_left, y_spine], [x_c - w_gap, y_spine], stroke);
+    }
+    canvas.polyline(
+        &[
+            [x_c - w_out, y_spine + dy],
+            [x_c - w_in, y_spine - dy],
+            [x_c + w_in, y_spine + dy],
+            [x_c + w_out, y_spine - dy],
+        ],
+        stroke,
+    );
+    if x_right > x_c + w_gap + 0.2 {
+        canvas.line([x_c + w_gap, y_spine], [x_right, y_spine], stroke);
+    }
+}
+
+fn pad_range_with_break(lo: f64, hi: f64, scale: Scale, margin: f64, brk: Option<AxisBreak>) -> (f64, f64) {
+    let Some(b) = brk else {
+        return pad_range(lo, hi, scale, margin);
+    };
+    if scale == Scale::Log10 && b.from <= 0.0 {
+        return pad_range(lo, hi, scale, margin);
+    }
+    match scale {
+        Scale::Linear => {
+            let active_span = (b.from.min(hi) - lo).max(0.0) + (hi - b.to.max(lo)).max(0.0);
+            if !active_span.is_finite() || active_span <= lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE) * 1e-12 {
+                let (p_lo, p_hi) = pad_range(lo, hi, scale, margin);
+                return (p_lo.min(b.from), p_hi.max(b.to));
+            }
+            let pad = active_span * margin;
+            let new_lo = if lo < b.from { (lo - pad).clamp(-f64::MAX, f64::MAX) } else { b.from };
+            let new_hi = if hi > b.to { (hi + pad).clamp(-f64::MAX, f64::MAX) } else { b.to };
+            (new_lo, new_hi)
+        }
+        Scale::Log10 | Scale::Symlog { .. } => {
+            let (p_lo, p_hi) = pad_range(lo, hi, scale, margin);
+            let new_lo = if lo < b.from { p_lo.min(b.from) } else { b.from };
+            let new_hi = if hi > b.to { p_hi.max(b.to) } else { b.to };
+            (new_lo, new_hi)
+        }
     }
 }
 
@@ -3495,6 +3818,10 @@ mod tests {
                 ymax: 10.0,
                 x_scale: Scale::Linear,
                 y_scale: Scale::Linear,
+                x_break: None,
+                x_break_gap_frac: 0.0,
+                y_break: None,
+                y_break_gap_frac: 0.0,
                 invert_x: false,
                 invert_y: false,
             };
@@ -3542,5 +3869,133 @@ mod tests {
             let asvg = auto_ax.finish(320.0, 220.0);
             assert!(asvg.matches("<line ").count() >= 2);
         }
+    }
+
+    #[test]
+    fn axis_breaks_map_piecewise_and_render_z_spine_indicators() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        // Baseline break [0, 20] with data only in [23, 61]: auto-range anchors ymin at exact 0.0.
+        let mut ax = Axes::new();
+        ax.log_x(true)
+            .y_break_gap_px(24.0)
+            .y_break(0.0, 20.0)
+            .open_frame()
+            .grid(true)
+            .labels("Cost", "Intelligence Index");
+        ax.plot(&[0.2, 0.5, 1.0, 2.0], &[25.0, 40.0, 50.0, 61.0]).marker(Marker::Diamond);
+        let (xmin, xmax, ymin, ymax) = ax.resolve_bounds();
+        assert_eq!(ymin, 0.0);
+        assert!(ymax > 61.0 && xmin < 0.2 && xmax > 2.0);
+
+        let captured = Rc::new(Cell::new(None));
+        let captured_clone = Rc::clone(&captured);
+        ax.draw_overlay(move |_c, map| {
+            captured_clone.set(Some(*map));
+        });
+        let svg = ax.finish(420.0, 300.0);
+        assert!(svg.contains(">0</text>"));
+        assert!(svg.contains(">20</text>"));
+        assert!(!svg.contains(">10</text>"), "tick 10 inside hidden (0, 20) break must not appear");
+        assert!(!svg.contains("NaN"));
+
+        let map = captured.get().expect("overlay invoked");
+        assert_eq!(map.y_break().map(|b| (b.from, b.to)), Some((0.0, 20.0)));
+        assert_eq!(map.x_break(), None);
+        let py0 = map.y_to_px(0.0).unwrap();
+        let py20 = map.y_to_px(20.0).unwrap();
+        let py30 = map.y_to_px(30.0).unwrap();
+        let py40 = map.y_to_px(40.0).unwrap();
+        assert!((py0 - py20 - 24.0).abs() < 0.05, "break band height must match gap_px=24");
+        assert!(((py20 - py30) - (py30 - py40)).abs() < 1e-9, "active region must remain strictly linear");
+
+        // Interior x_break and y_break on boxed frame + twinx + slope ray + slope icon + inverted axes.
+        let mut boxed = Axes::new();
+        boxed
+            .xlim(0.0, 100.0)
+            .ylim(0.0, 100.0)
+            .x_break(20.0, 70.0)
+            .x_break_gap_px(28.0)
+            .y_break(80.0, 20.0) // reversed order normalized to (20, 80)
+            .y_break_gap_px(22.0)
+            .y_break_twinx(10.0, 50.0)
+            .y_break_twinx_gap_px(20.0)
+            .ylim_twinx(0.0, 100.0)
+            .ylabel_twinx("Right");
+        // Invalid break calls are ignored without disturbing the active break.
+        boxed.x_break(5.0, 5.0).y_break(f64::NAN, 10.0);
+        boxed.plot(&[5.0, 15.0, 80.0, 95.0], &[5.0, 15.0, 85.0, 95.0]);
+        boxed.plot_twinx(&[5.0, 90.0], &[5.0, 80.0]);
+        boxed.ray(80.0, 85.0, RayEndpoint::Slope(0.5));
+        boxed.slope_icon(1.0, 85.0, 90.0);
+
+        let check_map = Rc::new(Cell::new(None));
+        let check_clone = Rc::clone(&check_map);
+        boxed.draw_overlay(move |_c, m| check_clone.set(Some(*m)));
+        let bsvg = boxed.finish(440.0, 300.0);
+        let m2 = check_map.get().unwrap();
+        // Equal active slopes below and above the interior break: 10 units in [0, 20] == 10 units in [80, 100].
+        let dy_lo = (m2.y_to_px(0.0).unwrap() - m2.y_to_px(10.0).unwrap()).abs();
+        let dy_hi = (m2.y_to_px(80.0).unwrap() - m2.y_to_px(90.0).unwrap()).abs();
+        assert!((dy_lo - dy_hi).abs() < 1e-9);
+        // Five spine Z polylines (left, right-twinx, bottom, top) plus 2 curve polylines = 6 polylines.
+        assert_eq!(bsvg.matches("<polyline ").count(), 6);
+
+        // Inverted axes, origin_axes (both inside and outside origin bounds), hidden ticks, and log/symlog breaks.
+        let mut inv = Axes::new();
+        inv.invert_x(true)
+            .invert_y(true)
+            .hide_xticks(true)
+            .hide_yticks(true)
+            .x_break(0.0, 10.0)
+            .y_break(20.0, 50.0);
+        inv.plot(&[12.0, 20.0], &[5.0, 15.0]);
+        let inv_svg = inv.finish(260.0, 180.0);
+        assert!(inv_svg.contains("<polyline "));
+
+        let mut orig = Axes::new();
+        orig.origin_axes(0.0, 0.0)
+            .origin_x_bounds(-5.0, 50.0)
+            .origin_y_bounds(-5.0, 50.0)
+            .xlim(-5.0, 50.0)
+            .ylim(-5.0, 50.0)
+            .x_break(10.0, 35.0)
+            .y_break(10.0, 35.0);
+        orig.plot(&[-4.0, 4.0, 40.0, 48.0], &[-4.0, 4.0, 40.0, 48.0]);
+        assert!(orig.finish(300.0, 220.0).matches("<polyline ").count() >= 3);
+
+        // Break outside shortened origin spine bounds falls back to solid origin spine lines.
+        let mut orig_out = Axes::new();
+        orig_out
+            .origin_axes(0.0, 0.0)
+            .origin_x_bounds(-5.0, 5.0)
+            .origin_y_bounds(-5.0, 5.0)
+            .xlim(-5.0, 50.0)
+            .ylim(-5.0, 50.0)
+            .x_break(10.0, 35.0)
+            .y_break(10.0, 35.0);
+        orig_out.plot(&[-4.0, 4.0], &[-4.0, 4.0]);
+        assert_eq!(orig_out.finish(260.0, 180.0).matches("<polyline ").count(), 1);
+
+        // Data entirely inside break, Log10 break with non-positive start, and Symlog break auto-padding.
+        let mut inside_only = Axes::new();
+        inside_only.y_break(0.0, 20.0).plot(&[0.0, 1.0], &[5.0, 15.0]);
+        let (_, _, iy0, iy1) = inside_only.resolve_bounds();
+        assert!(iy0 <= 0.0 && iy1 >= 20.0);
+
+        let mut log_b = Axes::new();
+        log_b.log_y(true).y_break(0.0, 10.0).plot(&[1.0, 2.0], &[1.0, 100.0]);
+        assert!(log_b.finish(240.0, 160.0).contains("<polyline "));
+
+        let mut symlog_b = Axes::new();
+        symlog_b
+            .y_scale(Scale::Symlog {
+                linthresh: 1.0,
+                linscale: 1.0,
+            })
+            .y_break(2.0, 50.0)
+            .plot(&[0.0, 1.0], &[0.0, 100.0]);
+        assert!(symlog_b.finish(240.0, 160.0).contains("<polyline "));
     }
 }

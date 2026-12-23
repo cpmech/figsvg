@@ -113,8 +113,8 @@ impl SlopeIcon {
             return;
         };
 
-        // Compute the visual pixel slope `m_px = d(py)/d(px)` accurately for linear, log, and symlog scales.
-        let m_px = if matches!(x_scale, Scale::Symlog { .. }) || matches!(y_scale, Scale::Symlog { .. }) {
+        // Compute the visual pixel slope `m_px = d(py)/d(px)` accurately for linear, log, symlog, and broken axes.
+        let m_px = if map.has_break() || matches!(x_scale, Scale::Symlog { .. }) || matches!(y_scale, Scale::Symlog { .. }) {
             let x_ref = match x_scale {
                 Scale::Symlog { linthresh, .. } => self.x_center.abs().max(linthresh),
                 Scale::Linear => self.x_center.abs().max(1.0),

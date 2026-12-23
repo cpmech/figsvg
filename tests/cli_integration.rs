@@ -251,6 +251,23 @@ fn cli_help_plot_flags_and_error_cases() {
         .expect("multi y");
     assert!(out_multi.status.success());
 
+    let out_breaks = figsvg_bin()
+        .args([
+            "plot",
+            csv_multi.to_str().expect("p"),
+            "--x",
+            "t",
+            "--y",
+            "a,b",
+            "--x-break",
+            "0,0.4",
+            "--y-break",
+            "0,0.8",
+        ])
+        .output()
+        .expect("plot with breaks");
+    assert!(out_breaks.status.success(), "stderr: {}", String::from_utf8_lossy(&out_breaks.stderr));
+
     // Error paths in `render` and `plot`.
     for bad_args in [
         vec!["render", "-o"],
@@ -262,6 +279,10 @@ fn cli_help_plot_flags_and_error_cases() {
         vec!["plot", csv_path.to_str().expect("p"), "--bg", "notacolor"],
         vec!["plot", csv_path.to_str().expect("p"), "--legend", "badpos"],
         vec!["plot", csv_path.to_str().expect("p"), "--x"],
+        vec!["plot", csv_path.to_str().expect("p"), "--y-break", "20"],
+        vec!["plot", csv_path.to_str().expect("p"), "--y-break", "a,20"],
+        vec!["plot", csv_path.to_str().expect("p"), "--x-break", "0,b"],
+        vec!["plot", csv_path.to_str().expect("p"), "--y-break", "5,5"],
         vec!["plot", "/no/such/data.csv"],
     ] {
         let res = figsvg_bin().args(&bad_args).output().expect("run bad cli");

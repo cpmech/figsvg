@@ -36,6 +36,8 @@ PLOT OPTIONS:
   --grid                  Enable major grid lines
   --log-x                 Use base-10 log scale on x-axis
   --log-y                 Use base-10 log scale on y-axis
+  --x-break <from,to>     Collapse x-axis interval [from, to] with a Z break
+  --y-break <from,to>     Collapse y-axis interval [from, to] with a Z break
   --open-frame            Use open left+bottom spines
   --legend <pos>          Legend position (best, upper_right, outside_top, ...)
   --bg <color|none>       Page background color (default #ffffff; none for transparent)
@@ -132,6 +134,8 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
     let mut grid = false;
     let mut log_x = false;
     let mut log_y = false;
+    let mut x_break: Option<(f64, f64)> = None;
+    let mut y_break: Option<(f64, f64)> = None;
     let mut open_frame = false;
     let mut legend_pos: Option<LegendPos> = None;
     let mut bg: Option<Option<Color>> = None;
@@ -181,6 +185,8 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
             "--grid" => grid = true,
             "--log-x" => log_x = true,
             "--log-y" => log_y = true,
+            "--x-break" => x_break = Some(parse_break_pair(&next(&mut i, flag)?, "--x-break")?),
+            "--y-break" => y_break = Some(parse_break_pair(&next(&mut i, flag)?, "--y-break")?),
             "--open-frame" => open_frame = true,
             "--legend" => {
                 let raw = next(&mut i, flag)?;
@@ -227,6 +233,12 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
     }
     let ax: &mut Axes = fig.axes(0, 0);
     ax.grid(grid).log_x(log_x).log_y(log_y);
+    if let Some((b0, b1)) = x_break {
+        ax.x_break(b0, b1);
+    }
+    if let Some((b0, b1)) = y_break {
+        ax.y_break(b0, b1);
+    }
     if open_frame {
         ax.open_frame();
     }
@@ -254,6 +266,18 @@ fn cmd_plot(args: &[String]) -> Result<(), String> {
 
     let svg = fig.finish();
     write_output(&svg, output.as_deref())
+}
+
+fn parse_break_pair(raw: &str, flag: &str) -> Result<(f64, f64), String> {
+    let Some((a, b)) = raw.split_once(',') else {
+        return Err(format!("invalid {flag} `{raw}` (expected `from,to`, e.g. `0,20`)"));
+    };
+    let from = a.trim().parse::<f64>().map_err(|_| format!("invalid {flag} start `{}`", a.trim()))?;
+    let to = b.trim().parse::<f64>().map_err(|_| format!("invalid {flag} end `{}`", b.trim()))?;
+    if !from.is_finite() || !to.is_finite() || from == to {
+        return Err(format!("{flag} requires two distinct finite numbers, got `{raw}`"));
+    }
+    Ok((from, to))
 }
 
 fn write_output(svg: &str, path: Option<&str>) -> Result<(), String> {

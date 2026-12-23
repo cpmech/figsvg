@@ -30,6 +30,96 @@ impl Scale {
     }
 }
 
+/// Maps a finite data value `v` into the underlying monotonic coordinate of `scale`.
+pub(crate) fn scale_forward(v: f64, scale: Scale) -> Option<f64> {
+    if !v.is_finite() {
+        return None;
+    }
+    match scale {
+        Scale::Linear => Some(v),
+        Scale::Log10 => (v > 0.0).then(|| v.log10()),
+        Scale::Symlog { linthresh, linscale } => symlog_forward(v, linthresh, linscale),
+    }
+}
+
+/// A collapsed data interval `[from, to]` along an axis, rendered with a `"Z"` break indicator
+/// on the spine so values outside the hidden interval use the remaining axis span without compression.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisBreak {
+    /// Lower data coordinate of the collapsed interval (`from < to`).
+    pub from: f64,
+    /// Upper data coordinate of the collapsed interval (`from < to`).
+    pub to: f64,
+    /// Optional explicit visual pixel span reserved for the break band (`None` uses the axis default).
+    pub gap_px: Option<f64>,
+}
+
+impl AxisBreak {
+    /// Creates an axis break collapsing the interval between `from` and `to`.
+    ///
+    /// If `from > to` the endpoints are swapped. Returns `None` when either endpoint is non-finite
+    /// or when `from == to`.
+    pub fn new(from: f64, to: f64) -> Option<Self> {
+        if !from.is_finite() || !to.is_finite() || from == to {
+            return None;
+        }
+        let (lo, hi) = if from < to { (from, to) } else { (to, from) };
+        Some(Self {
+            from: lo,
+            to: hi,
+            gap_px: None,
+        })
+    }
+
+    /// Sets an explicit visual pixel width or height for the collapsed break band.
+    ///
+    /// Non-finite or non-positive values leave `gap_px` unchanged.
+    pub fn with_gap_px(mut self, gap_px: f64) -> Self {
+        if gap_px.is_finite() && gap_px > 0.0 {
+            self.gap_px = Some(gap_px);
+        }
+        self
+    }
+
+    /// Resolves the fraction of `axis_px` occupied by the break band, clamped to `[0.02, 0.35]`.
+    pub(crate) fn resolved_gap_frac(self, axis_px: f64, default_gap_px: f64) -> f64 {
+        if !axis_px.is_finite() || axis_px <= 1.0 {
+            return 0.10;
+        }
+        let raw_px = self.gap_px.unwrap_or(default_gap_px);
+        let px = if raw_px.is_finite() && raw_px > 0.0 { raw_px } else { default_gap_px };
+        let clamped_px = px.clamp(6.0, (axis_px * 0.35).max(6.0));
+        (clamped_px / axis_px).clamp(0.02, 0.35)
+    }
+
+    /// Clamps this break to `[min, max]` and returns `Some` only when it overlaps `(min, max)`
+    /// while leaving a positive uncollapsed active span under `scale`.
+    pub(crate) fn resolve_on(self, min: f64, max: f64, scale: Scale) -> Option<Self> {
+        if !min.is_finite() || !max.is_finite() || min >= max {
+            return None;
+        }
+        let b0 = self.from.max(min);
+        let b1 = self.to.min(max);
+        if b0 >= b1 {
+            return None;
+        }
+        let u_min = scale_forward(min, scale)?;
+        let u_max = scale_forward(max, scale)?;
+        let u0 = scale_forward(b0, scale)?;
+        let u1 = scale_forward(b1, scale)?;
+        let u_span = u_max - u_min;
+        let d_active = (u0 - u_min).max(0.0) + (u_max - u1).max(0.0);
+        if !u_span.is_finite() || u_span <= 0.0 || !d_active.is_finite() || d_active <= u_span * 1e-9 || u1 <= u0 {
+            return None;
+        }
+        Some(Self {
+            from: b0,
+            to: b1,
+            gap_px: self.gap_px,
+        })
+    }
+}
+
 /// Forward symmetrical-log transform matching base-10 `SymmetricalLogTransform`.
 pub(crate) fn symlog_forward(v: f64, linthresh: f64, linscale: f64) -> Option<f64> {
     if !v.is_finite() || !linthresh.is_finite() || linthresh <= 0.0 || !linscale.is_finite() || linscale <= 0.0 {
@@ -148,6 +238,228 @@ pub fn generate_ticks(min: f64, max: f64, scale: Scale, spec: &TickSpec, axis_px
     }
 }
 
+/// Generates major and minor ticks for `[min, max]` when `axis_break` collapses `[from, to]`
+/// into `gap_frac` of `axis_px`, omitting ticks inside `(from, to)` and sizing automatic steps to
+/// the active uncollapsed span.
+pub fn generate_ticks_with_break(
+    min: f64,
+    max: f64,
+    scale: Scale,
+    spec: &TickSpec,
+    axis_px: f64,
+    vertical: bool,
+    axis_break: Option<AxisBreak>,
+    gap_frac: f64,
+) -> TickSet {
+    let Some(brk) = axis_break.and_then(|b| b.resolve_on(min, max, scale)) else {
+        return generate_ticks(min, max, scale, spec, axis_px, vertical);
+    };
+    let b0 = brk.from;
+    let b1 = brk.to;
+    let g = if gap_frac.is_finite() { gap_frac.clamp(0.02, 0.45) } else { 0.10 };
+    let active_px = (axis_px * (1.0 - g)).max(24.0);
+
+    match spec {
+        TickSpec::None | TickSpec::Count(0) => TickSet::default(),
+        TickSpec::Custom(entries) => {
+            let tol = (b1 - b0).abs() * 1e-9;
+            let major = entries
+                .iter()
+                .filter(|(v, _)| v.is_finite() && *v >= min - 1e-12 && *v <= max + 1e-12 && (*v <= b0 + tol || *v >= b1 - tol))
+                .map(|(v, l)| Tick { value: *v, label: l.clone() })
+                .collect();
+            TickSet { major, minor: Vec::new() }
+        }
+        TickSpec::Step { major, minor, decimals } if scale == Scale::Linear => {
+            if !major.is_finite() || *major <= 0.0 {
+                return TickSet::default();
+            }
+            linear_broken_step_ticks(min, max, b0, b1, *major, *minor, *decimals)
+        }
+        TickSpec::Count(n) if scale == Scale::Linear => {
+            let eps = (max - min).abs() * 1e-9;
+            let anchored = usize::from((b0 - min).abs() <= eps) + usize::from((max - b1).abs() <= eps);
+            let target = (*n).clamp(2, 16).saturating_sub(anchored).max(2);
+            linear_broken_auto_ticks(min, max, b0, b1, target)
+        }
+        TickSpec::Auto if scale == Scale::Linear => {
+            let spacing_px = if vertical { 34.0 } else { 54.0 };
+            let target = ((active_px / spacing_px).round() as usize).clamp(3, if vertical { 7 } else { 8 });
+            linear_broken_auto_ticks(min, max, b0, b1, target)
+        }
+        _ => filter_ticks_outside_break(generate_ticks(min, max, scale, spec, active_px, vertical), min, max, b0, b1),
+    }
+}
+
+/// Filters a generated [`TickSet`] to exclude `(b0, b1)` while preserving anchored endpoints when
+/// `b0 == min` or `b1 == max`.
+fn filter_ticks_outside_break(set: TickSet, min: f64, max: f64, b0: f64, b1: f64) -> TickSet {
+    let tol = (b1 - b0).abs() * 1e-9;
+    let mut major: Vec<Tick> = set.major.into_iter().filter(|t| t.value <= b0 + tol || t.value >= b1 - tol).collect();
+    let minor: Vec<f64> = set.minor.into_iter().filter(|&v| v <= b0 + tol || v >= b1 - tol).collect();
+    let span_eps = (max - min).abs() * 1e-9;
+    if (b0 - min).abs() <= span_eps && !major.iter().any(|t| (t.value - min).abs() <= span_eps.max(1e-12)) {
+        major.insert(
+            0,
+            Tick {
+                value: min,
+                label: single_value_label(min),
+            },
+        );
+    }
+    if (max - b1).abs() <= span_eps && !major.iter().any(|t| (t.value - max).abs() <= span_eps.max(1e-12)) {
+        major.push(Tick {
+            value: max,
+            label: single_value_label(max),
+        });
+    }
+    TickSet { major, minor }
+}
+
+/// Selects a 1–2–2.5–5 nice step over the uncollapsed linear span `(b0 - min) + (max - b1)`.
+fn linear_broken_auto_ticks(min: f64, max: f64, b0: f64, b1: f64, target: usize) -> TickSet {
+    let d1 = (b0 - min).max(0.0);
+    let d2 = (max - b1).max(0.0);
+    let span = d1 + d2;
+    let denom = (target.saturating_sub(1).max(1)) as f64;
+    let raw = if span.is_finite() {
+        span / denom
+    } else {
+        (d1 * 0.5 + d2 * 0.5) / (denom * 0.5)
+    };
+    let exp = raw.log10().floor();
+    let mag = 10.0_f64.powf(exp);
+    if !mag.is_finite() || mag <= 0.0 {
+        return TickSet::default();
+    }
+    let mut step = mag;
+    let mut minor_divs = 5;
+    let mut best = usize::MAX;
+    for (frac, divs) in [(0.5, 5), (1.0, 5), (2.0, 4), (2.5, 5), (5.0, 5), (10.0, 5)] {
+        let candidate = frac * mag;
+        if !candidate.is_finite() || candidate <= 0.0 {
+            continue;
+        }
+        let c1 = if d1 > candidate * 1e-9 {
+            aligned_tick_count(min, b0, candidate)
+        } else {
+            Some(0)
+        };
+        let c2 = if d2 > candidate * 1e-9 {
+            aligned_tick_count(b1, max, candidate)
+        } else {
+            Some(0)
+        };
+        if let (Some(n1), Some(n2)) = (c1, c2) {
+            let count = n1.saturating_add(n2);
+            if count == 0 {
+                continue;
+            }
+            let distance = count.abs_diff(target);
+            if distance < best || (distance == best && candidate > step) {
+                step = candidate;
+                minor_divs = divs;
+                best = distance;
+            }
+        }
+    }
+    let minor_step = step / minor_divs as f64;
+    linear_broken_step_ticks(min, max, b0, b1, step, Some(minor_step), None)
+}
+
+/// Generates major and minor ticks at multiples of `step` across `[min, b0]` and `[b1, max]`,
+/// including anchored single-point boundaries when `b0 == min` or `b1 == max`.
+fn linear_broken_step_ticks(min: f64, max: f64, b0: f64, b1: f64, step: f64, minor_step: Option<f64>, decimals: Option<usize>) -> TickSet {
+    let eps = step * 1e-9;
+    let active_count = (((b0 - min).max(0.0) + (max - b1).max(0.0)) / step).abs();
+    if !active_count.is_finite() || active_count > 500.0 {
+        return TickSet::default();
+    }
+
+    let mut values: Vec<f64> = Vec::new();
+    let push_unique = |vals: &mut Vec<f64>, raw: f64| {
+        if !raw.is_finite() {
+            return;
+        }
+        let v = if raw.abs() < eps { 0.0 } else { raw };
+        if vals.last().is_none_or(|&prev| (v - prev).abs() > eps) {
+            vals.push(v);
+        }
+    };
+
+    if b0 - min <= eps {
+        push_unique(&mut values, min);
+    } else {
+        let start_idx = ((min - eps) / step).ceil() as i64;
+        let end_idx = ((b0 + eps) / step).floor() as i64;
+        for idx in start_idx..=end_idx {
+            let v = idx as f64 * step;
+            if v >= min - eps && v <= b0 + eps {
+                push_unique(&mut values, v);
+            }
+        }
+    }
+
+    if max - b1 <= eps {
+        push_unique(&mut values, max);
+    } else {
+        let start_idx = ((b1 - eps) / step).ceil() as i64;
+        let end_idx = ((max + eps) / step).floor() as i64;
+        for idx in start_idx..=end_idx {
+            let v = idx as f64 * step;
+            if v >= b1 - eps && v <= max + eps {
+                push_unique(&mut values, v);
+            }
+        }
+    }
+
+    let major = if let Some(d) = decimals {
+        values
+            .iter()
+            .map(|&v| Tick {
+                value: v,
+                label: format_fixed(v, d),
+            })
+            .collect()
+    } else {
+        let scientific = should_use_scientific(&values) || step < 1e-6;
+        let mut labels = format_value_labels(&values, scientific);
+        for (v, lbl) in values.iter().zip(&mut labels) {
+            let unaligned = ((v / step) - (v / step).round()).abs() > 1e-6;
+            if unaligned && !parse_label_value(lbl).is_some_and(|parsed| (parsed - v).abs() <= v.abs().max(1.0) * 1e-9) {
+                *lbl = single_value_label(*v);
+            }
+        }
+        values.iter().zip(labels).map(|(&v, label)| Tick { value: v, label }).collect()
+    };
+
+    let mut minor = Vec::new();
+    if let Some(ms) = minor_step {
+        let minor_span = (((b0 - min).max(0.0) + (max - b1).max(0.0)) / ms).abs();
+        if ms.is_finite() && ms > 0.0 && minor_span <= 400.0 {
+            let m_eps = ms * 1e-9;
+            for (seg_lo, seg_hi) in [(min, b0), (b1, max)] {
+                if seg_hi - seg_lo <= m_eps {
+                    continue;
+                }
+                let m_start = ((seg_lo - m_eps) / ms).ceil() as i64;
+                let m_end = ((seg_hi + m_eps) / ms).floor() as i64;
+                for idx in m_start..=m_end {
+                    let v = idx as f64 * ms;
+                    if v >= seg_lo - m_eps && v <= seg_hi + m_eps {
+                        let is_major = values.iter().any(|&mv| (mv - v).abs() < ms * 1e-4);
+                        if !is_major {
+                            minor.push(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    TickSet { major, minor }
+}
+
 /// Computes a clean 1-2-2.5-5 nice step for a linear range `[min, max]`.
 ///
 /// The step is the nice step whose aligned ticks land closest to `target`, so a range whose bounds
@@ -236,7 +548,13 @@ fn linear_step_ticks(min: f64, max: f64, step: f64, minor_step: Option<f64>, dec
             .collect()
     } else {
         let scientific = should_use_scientific(&values) || step < 1e-6;
-        let labels = format_value_labels(&values, scientific);
+        let mut labels = format_value_labels(&values, scientific);
+        for (v, lbl) in values.iter().zip(&mut labels) {
+            let unaligned = ((v / step) - (v / step).round()).abs() > 1e-6;
+            if unaligned && !parse_label_value(lbl).is_some_and(|parsed| (parsed - v).abs() <= v.abs().max(1.0) * 1e-9) {
+                *lbl = single_value_label(*v);
+            }
+        }
         values.iter().zip(labels).map(|(&v, label)| Tick { value: v, label }).collect()
     };
 
@@ -1292,5 +1610,146 @@ mod tests {
         )
         .major
         .is_empty());
+    }
+
+    #[test]
+    fn axis_break_constructors_resolution_and_broken_ticks() {
+        assert_eq!(
+            AxisBreak::new(20.0, 0.0),
+            Some(AxisBreak {
+                from: 0.0,
+                to: 20.0,
+                gap_px: None
+            })
+        );
+        assert_eq!(AxisBreak::new(5.0, 5.0), None);
+        assert_eq!(AxisBreak::new(f64::NAN, 10.0), None);
+        assert_eq!(AxisBreak::new(0.0, f64::INFINITY), None);
+
+        let brk = AxisBreak::new(0.0, 20.0).unwrap().with_gap_px(24.0).with_gap_px(-3.0);
+        assert_eq!(brk.gap_px, Some(24.0));
+        assert!((brk.resolved_gap_frac(240.0, 22.0) - 0.10).abs() < 1e-12);
+        assert!((brk.resolved_gap_frac(0.5, 22.0) - 0.10).abs() < 1e-12);
+
+        // Invalid or non-overlapping ranges resolve to None.
+        assert_eq!(brk.resolve_on(10.0, 0.0, Scale::Linear), None);
+        assert_eq!(brk.resolve_on(25.0, 70.0, Scale::Linear), None);
+        assert_eq!(brk.resolve_on(0.0, 20.0, Scale::Linear), None);
+        assert_eq!(brk.resolve_on(-5.0, 10.0, Scale::Log10), None);
+
+        // Anchored lower break [0, 20] on [0, 70] yields 0, 20, 30, 40, 50, 60, 70 and no minor ticks in (0, 20).
+        let t_anchor = generate_ticks_with_break(0.0, 70.0, Scale::Linear, &TickSpec::Auto, 240.0, true, Some(brk), 0.10);
+        let labels: Vec<&str> = t_anchor.major.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, vec!["0", "20", "30", "40", "50", "60", "70"]);
+        assert!(t_anchor.minor.iter().all(|&v| v >= 20.0));
+
+        // Unaligned anchored endpoint keeps its exact decimal value while upper ticks stay clean integers.
+        let unaligned_brk = AxisBreak::new(0.25, 20.0).unwrap();
+        let t_unaligned = generate_ticks_with_break(0.25, 50.0, Scale::Linear, &TickSpec::Count(5), 240.0, true, Some(unaligned_brk), 0.10);
+        assert_eq!(t_unaligned.major.first().map(|t| t.label.as_str()), Some("0.25"));
+        assert!(t_unaligned.major.iter().any(|t| t.label == "20" || t.label == "30"));
+
+        // Anchored upper break [50, 70] on [0, 70] keeps 70 and omits (50, 70).
+        let top_brk = AxisBreak::new(50.0, 70.0).unwrap();
+        let t_top = generate_ticks_with_break(0.0, 70.0, Scale::Linear, &TickSpec::Auto, 240.0, true, Some(top_brk), 0.10);
+        assert_eq!(t_top.major.last().map(|t| t.label.as_str()), Some("70"));
+        assert!(t_top.major.iter().all(|t| t.value <= 50.0 || t.value >= 70.0));
+
+        // Interior break [10, 50] on [0, 70] with explicit Step and fixed decimals.
+        let mid_brk = AxisBreak::new(10.0, 50.0).unwrap();
+        let t_step = generate_ticks_with_break(
+            0.0,
+            70.0,
+            Scale::Linear,
+            &TickSpec::Step {
+                major: 10.0,
+                minor: Some(5.0),
+                decimals: Some(1),
+            },
+            240.0,
+            false,
+            Some(mid_brk),
+            0.10,
+        );
+        let step_vals: Vec<f64> = t_step.major.iter().map(|t| t.value).collect();
+        assert_eq!(step_vals, vec![0.0, 10.0, 50.0, 60.0, 70.0]);
+        assert_eq!(t_step.minor, vec![5.0, 55.0, 65.0]);
+        assert_eq!(t_step.major[0].label, "0.0");
+
+        // Degenerate Step, None, Count(0), and Custom with a break.
+        assert!(
+            generate_ticks_with_break(0.0, 70.0, Scale::Linear, &TickSpec::None, 200.0, true, Some(mid_brk), 0.1)
+                .major
+                .is_empty()
+        );
+        assert!(
+            generate_ticks_with_break(0.0, 70.0, Scale::Linear, &TickSpec::Count(0), 200.0, true, Some(mid_brk), 0.1)
+                .major
+                .is_empty()
+        );
+        assert!(generate_ticks_with_break(
+            0.0,
+            70.0,
+            Scale::Linear,
+            &TickSpec::Step {
+                major: 0.0,
+                minor: None,
+                decimals: None
+            },
+            200.0,
+            true,
+            Some(mid_brk),
+            0.1
+        )
+        .major
+        .is_empty());
+        assert!(generate_ticks_with_break(
+            0.0,
+            1000.0,
+            Scale::Linear,
+            &TickSpec::Step {
+                major: 1.0,
+                minor: None,
+                decimals: None
+            },
+            200.0,
+            true,
+            Some(mid_brk),
+            0.1
+        )
+        .major
+        .is_empty());
+        let t_custom = generate_ticks_with_break(
+            0.0,
+            70.0,
+            Scale::Linear,
+            &TickSpec::Custom(vec![(0.0, "zero".into()), (25.0, "hidden".into()), (50.0, "fifty".into())]),
+            200.0,
+            true,
+            Some(mid_brk),
+            0.1,
+        );
+        let custom_lbls: Vec<&str> = t_custom.major.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(custom_lbls, vec!["zero", "fifty"]);
+
+        // Log10 and MultipleOfPi filter out interior break values and retain unaligned anchored endpoints.
+        let log_brk = AxisBreak::new(0.2, 10.0).unwrap();
+        let t_log = generate_ticks_with_break(0.2, 1000.0, Scale::Log10, &TickSpec::Auto, 240.0, false, Some(log_brk), 0.1);
+        assert_eq!(t_log.major.first().map(|t| t.value), Some(0.2));
+        assert!(t_log.major.iter().all(|t| t.value <= 0.2 + 1e-9 || t.value >= 10.0 - 1e-9));
+
+        let pi_top_brk = AxisBreak::new(PI, 4.0).unwrap();
+        let t_pi = generate_ticks_with_break(
+            0.0,
+            4.0,
+            Scale::Linear,
+            &TickSpec::MultipleOfPi { minor_subdivisions: Some(2) },
+            240.0,
+            false,
+            Some(pi_top_brk),
+            0.1,
+        );
+        assert_eq!(t_pi.major.last().map(|t| t.value), Some(4.0));
+        assert!(t_pi.minor.iter().all(|&v| v <= PI + 1e-9));
     }
 }
